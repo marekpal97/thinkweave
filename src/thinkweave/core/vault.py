@@ -2,6 +2,8 @@
 
 The vault is a directory of markdown files with YAML frontmatter.
 This module handles reading, writing, and querying notes at the file level.
+It also owns :class:`ImportManifest`, the JSON idempotency ledger the bulk
+importers share.
 """
 
 from __future__ import annotations
@@ -10,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import uuid
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -634,6 +637,84 @@ def strip_section(body: str, heading: str) -> str:
 def content_hash(text: str) -> str:
     """SHA-256 hash of content for change detection."""
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+class ImportManifest:
+    """Idempotency ledger persisted as JSON under ``weave_dir``.
+
+    The ledger is a ``{"version": 1, <id_field>: {key: value}}`` dict where
+    ``<id_field>`` is the per-importer map name (``imported_ids`` by default;
+    messenger uses ``imported_urls``, the Claude Code seed uses
+    ``imported_uuids``). Importers test membership before creating a note and
+    record the produced note id/filename after.
+
+    Lives in ``core`` rather than ``acquisition.importers.common`` because
+    ``onboarding.claude_code_seed`` — an unranked package that may only reach
+    the core modules already grandfathered in its package-contract baseline —
+    needs the shared implementation too. ``acquisition.importers.common``
+    re-exports this class for all importer call sites.
+    """
+
+    def __init__(self, path: Path, id_field: str = "imported_ids", data: dict | None = None):
+        self.path = path
+        self.id_field = id_field
+        self.data: dict = data if data is not None else {"version": 1, id_field: {}}
+        # Guarantee the id map exists even if a hand-edited manifest dropped it.
+        self.data.setdefault("version", 1)
+        self.data.setdefault(id_field, {})
+
+    @classmethod
+    def load(
+        cls, weave_dir: Path, filename: str, id_field: str = "imported_ids"
+    ) -> ImportManifest:
+        """Load the manifest at ``weave_dir/filename`` (empty if absent).
+
+        A corrupt or unreadable ledger degrades to empty with a warning rather
+        than aborting the import: the failure mode is re-importing content
+        (duplicate notes, visible and fixable) instead of a traceback that
+        leaves the user with no way to run the importer at all.
+        """
+        path = weave_dir / filename
+        data: dict = {"version": 1, id_field: {}}
+        if path.exists():
+            try:
+                loaded = json.loads(path.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError) as e:
+                print(
+                    f"warning: import manifest {path} is unreadable ({e}); "
+                    f"treating as empty — already-imported items may be "
+                    f"re-imported.",
+                    file=sys.stderr,
+                )
+            else:
+                if isinstance(loaded, dict):
+                    data = loaded
+        return cls(path, id_field=id_field, data=data)
+
+    @property
+    def ids(self) -> dict:
+        """The mutable ``{key: value}`` map of already-imported items."""
+        return self.data.setdefault(self.id_field, {})
+
+    def is_imported(self, key: str) -> bool:
+        return key in self.ids
+
+    def mark(self, key: str, value: object) -> None:
+        """Record ``key`` as imported, pointing at the produced ``value``."""
+        self.ids[key] = value
+
+    def set_meta(self, **kwargs: object) -> None:
+        """Attach top-level metadata (``completed_at``, ``source_file``, …)."""
+        self.data.update(kwargs)
+
+    def save(self) -> None:
+        """Persist atomically — importers save mid-run, so a crash or a full
+        disk mid-write must not leave a half-written ledger that then fails to
+        load and re-imports everything."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
+        tmp.write_text(json.dumps(self.data, indent=2), encoding="utf-8")
+        os.replace(tmp, self.path)
 
 
 # --- VaultManager ---

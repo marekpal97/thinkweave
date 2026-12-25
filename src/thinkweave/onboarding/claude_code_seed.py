@@ -15,30 +15,39 @@ backend over not-yet-``processed`` imports: inline via the keyless
 converge on ``extract_session``, so a synthesised import is the same shape
 as a live ``/wrap`` session.
 
-Idempotency: tracked via ``vault/.weave/onboarding/claude_code.json``
-(maps Claude Code session UUID → vault note id + project + import ts).
-Re-runs skip UUIDs already in the manifest.
+Idempotency: tracked via ``<cfg.weave_dir>/onboarding/claude_code.json``
+(defaults to ``vault/.weave/onboarding/claude_code.json``; maps Claude Code
+session UUID → vault note id + project + import ts). Re-runs skip UUIDs
+already in the manifest.
 """
 
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import InitVar, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
 from thinkweave.core.config import Config, load_config, normalize_project
 from thinkweave.core.schemas import NoteType
-from thinkweave.core.vault import VaultManager
+from thinkweave.core.vault import ImportManifest, VaultManager
 
 DEFAULT_CC_PROJECTS_ROOT = Path.home() / ".claude" / "projects"
-MANIFEST_REL = ".weave/onboarding/claude_code.json"
+MANIFEST_DIR = "onboarding"
+MANIFEST_NAME = "claude_code.json"
+MANIFEST_ID_FIELD = "imported_uuids"
 
 
 @dataclass
 class ClaudeCodeSession:
-    """Parsed view of one Claude Code session JSONL."""
+    """Parsed view of one Claude Code session JSONL.
+
+    ``turns`` is one ordered ``(role, text)`` sequence rather than a pair of
+    per-role lists — the body renders straight from this order, so back-to-back
+    same-role turns keep their true conversational order and can never shift
+    which reply is attributed to which request.
+    """
 
     uuid: str
     project: str
@@ -46,13 +55,35 @@ class ClaudeCodeSession:
     git_branch: str
     started_at: datetime | None
     ended_at: datetime | None
-    user_turns: list[str] = field(default_factory=list)
-    assistant_turns: list[str] = field(default_factory=list)
+    turns: list[tuple[str, str]] = field(default_factory=list)
     file_path: Path | None = None
+    # Legacy keyword-only construction: callers that still pass the old
+    # parallel lists get them interleaved once into ``turns``; the derived
+    # ``user_turns`` / ``assistant_turns`` attributes stay available for
+    # read-only compatibility but are never used for rendering or pairing.
+    user_turns: InitVar[list[str] | None] = None
+    assistant_turns: InitVar[list[str] | None] = None
+
+    def __post_init__(
+        self, user_turns: list[str] | None, assistant_turns: list[str] | None
+    ) -> None:
+        if not self.turns and (user_turns or assistant_turns):
+            users = user_turns or []
+            assistants = assistant_turns or []
+            for i in range(max(len(users), len(assistants))):
+                if i < len(users):
+                    self.turns.append(("user", users[i]))
+                if i < len(assistants):
+                    self.turns.append(("assistant", assistants[i]))
+        self.user_turns = [text for role, text in self.turns if role == "user"]
+        self.assistant_turns = [text for role, text in self.turns if role == "assistant"]
 
     @property
     def turn_count(self) -> int:
-        return len(self.user_turns) + len(self.assistant_turns)
+        return len(self.turns)
+
+    def count(self, role: str) -> int:
+        return sum(1 for r, _ in self.turns if r == role)
 
 
 # ── Walker + parser ────────────────────────────────────────────────────
@@ -117,8 +148,7 @@ def parse_session(jsonl_path: Path) -> ClaudeCodeSession | None:
     git_branch = ""
     started_at: datetime | None = None
     ended_at: datetime | None = None
-    user_turns: list[str] = []
-    assistant_turns: list[str] = []
+    turns: list[tuple[str, str]] = []
 
     with jsonl_path.open("r", encoding="utf-8", errors="replace") as fh:
         for line in fh:
@@ -146,16 +176,12 @@ def parse_session(jsonl_path: Path) -> ClaudeCodeSession | None:
             if ts and (ended_at is None or ts > ended_at):
                 ended_at = ts
 
-            if ev_type == "user":
+            if ev_type in ("user", "assistant"):
                 text = _extract_text_from_message(ev.get("message", {}))
                 if text:
-                    user_turns.append(text)
-            elif ev_type == "assistant":
-                text = _extract_text_from_message(ev.get("message", {}))
-                if text:
-                    assistant_turns.append(text)
+                    turns.append((ev_type, text))
 
-    if not user_turns and not assistant_turns:
+    if not turns:
         return None
 
     return ClaudeCodeSession(
@@ -165,8 +191,7 @@ def parse_session(jsonl_path: Path) -> ClaudeCodeSession | None:
         git_branch=git_branch,
         started_at=started_at,
         ended_at=ended_at,
-        user_turns=user_turns,
-        assistant_turns=assistant_turns,
+        turns=turns,
         file_path=jsonl_path,
     )
 
@@ -174,28 +199,10 @@ def parse_session(jsonl_path: Path) -> ClaudeCodeSession | None:
 # ── Manifest ───────────────────────────────────────────────────────────
 
 
-def _manifest_path(cfg: Config) -> Path:
-    return Path(cfg.vault_root) / MANIFEST_REL
-
-
-def load_manifest(cfg: Config) -> dict:
-    path = _manifest_path(cfg)
-    if not path.exists():
-        return {"version": 1, "imported_uuids": {}}
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        return {"version": 1, "imported_uuids": {}}
-
-
-def save_manifest(cfg: Config, manifest: dict) -> None:
-    path = _manifest_path(cfg)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    import os
-
-    os.replace(tmp, path)
+def _load_manifest(cfg: Config) -> ImportManifest:
+    return ImportManifest.load(
+        cfg.weave_dir / MANIFEST_DIR, MANIFEST_NAME, id_field=MANIFEST_ID_FIELD
+    )
 
 
 # ── Materialisation ────────────────────────────────────────────────────
@@ -220,19 +227,17 @@ def _build_session_body(session: ClaudeCodeSession) -> str:
     lines.append("")
     lines.append("## Transcript")
     lines.append("")
-    n_user = len(session.user_turns)
-    n_asst = len(session.assistant_turns)
-    for i in range(max(n_user, n_asst)):
-        if i < n_user:
-            lines.append(f"### User (turn {i + 1})")
-            lines.append("")
-            lines.append(session.user_turns[i])
-            lines.append("")
-        if i < n_asst:
-            lines.append(f"### Assistant (turn {i + 1})")
-            lines.append("")
-            lines.append(session.assistant_turns[i])
-            lines.append("")
+    # Rendered straight from the recorded order, so back-to-back same-role
+    # turns stay in conversational order and a reply can never pair with the
+    # wrong request. Per-role turn numbers preserve the old alternating-case
+    # byte shape (User 1, Assistant 1, User 2, …).
+    numbered: dict[str, int] = {}
+    for role, text in session.turns:
+        numbered[role] = numbered.get(role, 0) + 1
+        lines.append(f"### {role.capitalize()} (turn {numbered[role]})")
+        lines.append("")
+        lines.append(text)
+        lines.append("")
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -241,12 +246,19 @@ def materialize_session(
     vm: VaultManager,
     session: ClaudeCodeSession,
     *,
-    manifest: dict,
+    manifest: ImportManifest | dict,
     dry_run: bool = False,
 ) -> str | None:
     """Write one session note. Returns vault note id, or None if skipped
-    (already in manifest, or dry_run)."""
-    imported = manifest.setdefault("imported_uuids", {})
+    (already in manifest, or dry_run).
+
+    ``manifest`` is normally the shared :class:`ImportManifest`; a plain dict
+    with an ``imported_uuids`` map is still accepted for existing callers.
+    """
+    if isinstance(manifest, ImportManifest):
+        imported = manifest.ids
+    else:
+        imported = manifest.setdefault(MANIFEST_ID_FIELD, {})
     if session.uuid in imported:
         return None
     if dry_run:
@@ -259,8 +271,8 @@ def materialize_session(
         "imported_from": "claude-code",
         "claude_session_uuid": session.uuid,
         "original_jsonl": str(session.file_path) if session.file_path else "",
-        "user_turn_count": len(session.user_turns),
-        "assistant_turn_count": len(session.assistant_turns),
+        "user_turn_count": session.count("user"),
+        "assistant_turn_count": session.count("assistant"),
     }
     if session.cwd:
         extra_fm["source_cwd"] = session.cwd
@@ -366,7 +378,7 @@ def import_claude_code(
     if vm:
         vm.ensure_dirs()
 
-    manifest = load_manifest(cfg)
+    manifest = _load_manifest(cfg)
 
     # When `limit` is set, parse every session up-front, sort newest-first,
     # then materialise the head. Without `limit` we keep the streaming path
@@ -412,7 +424,7 @@ def import_claude_code(
                 stats["skipped_since"] += 1
                 continue
 
-        if session.uuid in manifest.get("imported_uuids", {}):
+        if manifest.is_imported(session.uuid):
             stats["skipped_already_imported"] += 1
             continue
 
@@ -443,6 +455,6 @@ def import_claude_code(
             break
 
     if not dry_run:
-        save_manifest(cfg, manifest)
+        manifest.save()
 
     return stats
