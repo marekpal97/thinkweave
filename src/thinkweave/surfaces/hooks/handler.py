@@ -12,8 +12,8 @@ Exit 0 = protocol success. Persistence failures use the visible
 SessionStart: Injects structured project context (open tasks, recent
   sessions, backlog, decisions, themes) sized to stay inside the harness's
   inline ``additionalContext`` cap, so Claude wakes up oriented with the
-  whole payload in its context. Never blocks the harness; failures remain
-  visible.
+  whole payload in its context. A vault in git is pulled first, within a
+  time limit. Never blocks the harness; failures remain visible.
 UserPromptSubmit: Captures every user prompt as a structured "prompt"
   event in the JSONL buffer. Promotes user prompts into a first-class
   primitive (`Prompt`) — replaces the heuristic `probe`-tag flow.
@@ -2162,6 +2162,32 @@ def _spill_notice(payload_chars: int, cap: int | None) -> str:
     )
 
 
+#: Longest wait for the pull of a vault in git, on a harness that waits longer.
+_PULL_SECONDS = 8.0
+#: Kept back from a harness budget for building the context after the pull.
+_CONTEXT_SECONDS = 1.0
+
+
+def _pull_vault(cfg, started: float) -> None:
+    """Bring a vault in git up to date before the context is built from it. A
+    pull that fails or does not fit costs the session nothing but its limit: the
+    log says why, and the next sync takes it up."""
+    from thinkweave.core import vault_git
+
+    if not vault_git.is_git_vault(cfg.vault_root):
+        return
+    try:
+        limit = _PULL_SECONDS
+        left = _hook_budget_remaining("SessionStart", started)
+        if left is not None:
+            limit = min(limit, left - _CONTEXT_SECONDS)
+        reason = vault_git.pull(cfg, limit)
+    except Exception as e:
+        reason = str(e)
+    if reason:
+        _log_info("session_start", f"the vault was not pulled: {reason}")
+
+
 def _handle_session_start(hook_input: dict) -> None:
     """SessionStart: inject structured project context before the first user turn.
 
@@ -2199,6 +2225,7 @@ def _handle_session_start(hook_input: dict) -> None:
     try:
         from thinkweave.operations.sessions import startup_context
 
+        started = _hook_started()
         cfg = _load_config()
         profile = _firing_profile()
         session_id = hook_input.get("session_id") or _env_session_id()
@@ -2237,6 +2264,7 @@ def _handle_session_start(hook_input: dict) -> None:
             )
             return
 
+        _pull_vault(cfg, started)
         project = detect_project(hook_input.get("cwd", ""))
         # The inline cap in force: min([hooks] additional_context_cap_chars,
         # the profile's measured cap) — a knob can shrink the payload, never

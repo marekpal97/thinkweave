@@ -98,6 +98,16 @@ weave mcp                                     # invoke the MCP server (used by ~
 
 **Agents shouldn't run** `weave doctor`, `weave stats`, `weave flow`, `weave intake`, `weave import`, `weave prune-orphans`, `weave install`, `weave mcp`, `weave init`, `weave config`, `weave hooks`, `weave schedule` directly — they belong in cron flows or interactive admin. There is no MCP parity for these subcommands.
 
+### Scheduled jobs and a vault in git
+
+A job that writes to a vault in git runs `weave sync` before and after its work. A headless run may fire no SessionStart hook, so nothing else pulls for it. In a crontab line:
+
+```
+0 3 * * *  weave sync; claude -p /dream; weave sync
+```
+
+Use `;`, not `&&`: the job then also runs when the remote cannot be reached, and the next sync sends its work. A `command` in `scheduling.yaml` holds one command only. Put the three in a script and name the script there, with `runner: direct`. Write the harness flags for unattended use into the script, because `weave schedule` adds them only to a harness command. A job and a session can sync at the same moment: the second one waits for the first.
+
 ## MCP tool surface
 
 The MCP server (id `thinkweave`, so tools are addressed `mcp__thinkweave__weave_*` and the short names stay `weave_*`) exposes 17 tools:

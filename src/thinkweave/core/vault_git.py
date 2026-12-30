@@ -16,10 +16,12 @@ import contextlib
 import logging
 import os
 import re
+import signal
 import socket
 import sqlite3
 import subprocess
 import tempfile
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -58,7 +60,13 @@ MAX_FILE_BYTES = 100 * 1024 * 1024
 # transfer ends sooner, through the low-speed limit in :func:`_run`.
 LOCAL_TIMEOUT = 1800
 NETWORK_TIMEOUT = 600
-LOCK_WAIT = 60
+# A remote that does not answer at all: git itself waits minutes for one.
+ANSWER_TIMEOUT = 20
+# Two syncs that overlap on such a drive take up to 45 seconds each.
+LOCK_WAIT = 120
+# What a pull needs after its fetch, on 17,000 notes on a Windows drive mount.
+APPLY_SECONDS = 1.6
+APPLY_SECONDS_PER_FILE = 0.02
 
 # How often a sync starts again when a file, or the remote, changes meanwhile.
 MAX_ROUNDS = 5
@@ -231,6 +239,49 @@ def _sync(cfg: Config, merge_task: MergeTask) -> SyncResult:
     raise VaultGitError(f"the sync did not finish; your changes are committed. {refused}")
 
 
+def pull(cfg: Config, seconds: float) -> str:
+    """Take in and index what the remote has new, for a session that waits.
+
+    Only the plain case: nothing to merge, and few enough files for what is
+    left of ``seconds``. That is settled before a file is touched, because the
+    last step runs to its end. Else the vault stays as it is, the next sync
+    does the work, and the reason is returned. It does not commit, and it never
+    looks through the whole vault, which takes seconds on a slow drive.
+    """
+    root = cfg.vault_root
+    end = time.monotonic() + seconds
+    if not cfg.index_db.exists():
+        return "this machine has no index yet"
+    if seconds <= 0:
+        return "no time is left for it"
+    with _sync_lock(cfg, wait=seconds):
+        if REMOTE not in _git(root, "remote").split():
+            return ""
+        _git(
+            root, "fetch", "-q", "--no-tags", "--no-auto-maintenance", REMOTE, BRANCH,
+            network=True, limit=max(end - time.monotonic(), 0.1),
+        )
+        ours, theirs = _rev(root, "HEAD"), _rev(root, _REMOTE_REF)
+        if not (ours and theirs) or _is_ancestor(root, theirs, ours):
+            return ""
+        branch = _run(root, "symbolic-ref", "-q", "--short", "HEAD").stdout.strip()
+        if branch != BRANCH or not _is_ancestor(root, ours, theirs):
+            return "the vault has commits of its own to merge"
+        if not _rev(root, _INDEXED):
+            _git(root, "update-ref", _INDEXED, ours)
+        files = len(_diff(root, _INDEXED, theirs))
+        if APPLY_SECONDS + files * APPLY_SECONDS_PER_FILE > end - time.monotonic():
+            return f"{files} changed file(s) do not fit in the time that is left"
+        # Not `git merge`: that first checks every file of the vault.
+        moved = _run(root, "read-tree", "-m", "-u", ours, theirs)
+        if moved.returncode:
+            return moved.stderr.strip()
+        _git(root, "update-ref", f"refs/heads/{BRANCH}", theirs, ours)
+        # Another writer may hold the index for as long as it likes.
+        _index_new(cfg, busy_timeout_ms=1000)
+    return ""
+
+
 # --- Steps of a sync ---
 
 _EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
@@ -268,6 +319,7 @@ def _commit(root: Path, has_remote: bool, merge_task: MergeTask) -> int:
 
 def _fetch(root: Path) -> None:
     try:
+        _git(root, "ls-remote", REMOTE, BRANCH, network=True, limit=ANSWER_TIMEOUT)
         _git(root, "fetch", "-q", "--no-tags", "--prune", REMOTE, network=True)
     except VaultGitError as exc:
         raise VaultGitError(
@@ -417,7 +469,7 @@ def _drop_merged_branches(root: Path) -> None:
         )
 
 
-def _index_new(cfg: Config) -> None:
+def _index_new(cfg: Config, **options) -> None:
     """Index what changed since the last sync that indexed: what this one
     pulled, and what came in through a merge by hand or a sync that broke off.
     A failure never holds back the push; the next sync tries again."""
@@ -427,7 +479,7 @@ def _index_new(cfg: Config) -> None:
         return
     from thinkweave.core.indexer import Indexer
 
-    indexer = Indexer(cfg)
+    indexer = Indexer(cfg, **options)
     try:
         if cfg.index_db.exists():
             indexer.index_paths(paths)
@@ -558,19 +610,19 @@ def _add_rules(path: Path, rules: list[str] | tuple[str, ...]) -> None:
 
 
 @contextlib.contextmanager
-def _sync_lock(cfg: Config) -> Iterator[None]:
+def _sync_lock(cfg: Config, wait: float = LOCK_WAIT) -> Iterator[None]:
     """One sync at a time on a machine. A SQLite lock waits, works on every
     platform, and goes away with a process that dies."""
     cfg.weave_dir.mkdir(parents=True, exist_ok=True)
     lock = sqlite3.connect(
-        cfg.weave_dir / "sync-lock.db", timeout=LOCK_WAIT, isolation_level=None
+        cfg.weave_dir / "sync-lock.db", timeout=wait, isolation_level=None
     )
     try:
         try:
             lock.execute("BEGIN EXCLUSIVE")
         except sqlite3.OperationalError as exc:
             raise VaultGitError(
-                f"another sync of this vault did not finish within {LOCK_WAIT} s ({exc})"
+                f"another sync of this vault did not finish within {wait:.0f} s ({exc})"
             ) from exc
         yield
     finally:
@@ -638,6 +690,7 @@ def _run(
     stdin: str = "",
     network: bool = False,
     index: str = "",
+    limit: float = 0,
 ) -> subprocess.CompletedProcess[str]:
     """One git call on the vault with nobody there to answer a question.
 
@@ -669,20 +722,26 @@ def _run(
             if not _config(root, key, env):
                 options.append(f"{key}={fallback}")
     command = ["git", *(part for o in options for part in ("-c", o)), *args]
-    limit = NETWORK_TIMEOUT if network else LOCAL_TIMEOUT
+    limit = limit or (NETWORK_TIMEOUT if network else LOCAL_TIMEOUT)
     with subprocess.Popen(
-        command, cwd=root, env=env,
+        command, cwd=root, env=env, start_new_session=network,
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     ) as process:
         try:
             out, err = process.communicate(os.fsencode(stdin), timeout=limit)
-        except subprocess.TimeoutExpired:
-            # Terminate, not kill: git then removes its own index.lock.
-            process.terminate()
+        except (subprocess.TimeoutExpired, KeyboardInterrupt) as exc:
+            # Terminate, not kill: git then removes its own index.lock. The
+            # helpers of a transfer outlive git, so they are in one group.
+            if network and os.name == "posix":
+                os.killpg(process.pid, signal.SIGTERM)
+            else:
+                process.terminate()
             with contextlib.suppress(subprocess.TimeoutExpired):
                 process.wait(5)
             process.kill()
-            raise VaultGitError(f"`git {args[0]}` did not finish within {limit} s") from None
+            if isinstance(exc, KeyboardInterrupt):
+                raise
+            raise VaultGitError(f"`git {args[0]}` did not finish within {limit:.0f} s") from None
     done = subprocess.CompletedProcess(
         command, process.returncode, os.fsdecode(out), err.decode("utf-8", "replace")
     )

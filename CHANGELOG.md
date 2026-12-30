@@ -25,6 +25,8 @@ Notable changes to ThinkWeave. Versioning is SemVer on a 0.x contract: the
   `weave skill show wrap --full` prints it.
 - `weave wrap-finalize` ends with a sync when the vault is in git. A failed
   sync does not fail the wrap.
+- With hooks, a session start pulls a vault in git before it builds the context,
+  within a time limit. A pull that fails or does not fit is left to the next sync.
 - `weave reject` marks a note as rejected by the owner, with the reason. The
   note stays, and saving the same source again shows the reason. A prompt
   verdict can name the note it is about.

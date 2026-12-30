@@ -219,7 +219,7 @@ def _no_remote(machine: Machine, remote: Path) -> None:
     ("breaks", "says"),
     [
         (_no_git, "NOT up to date. git 2.38 or later is needed"),
-        (_no_network, "NOT up to date. `git fetch` failed"),
+        (_no_network, "NOT up to date. `git ls-remote` failed"),
         (_no_remote, "has no remote, so nothing was pulled"),
     ],
 )
