@@ -20,14 +20,14 @@ from thinkweave.core.config import (
     normalize_project_name,
 )
 from thinkweave.operations import sessions
-from thinkweave.surfaces.cli.sync import describe, sync_vault
+from thinkweave.operations.vault_sync import describe, sync_vault
 
 
 def cmd_start(args: argparse.Namespace) -> None:
     cfg = load_config()
     _check_version(cfg)
     if not is_vault_initialized(cfg):
-        _fail(f"there is no vault at {cfg.vault_root}; set THINKWEAVE_VAULT, or run `weave init`")
+        fail(f"there is no vault at {cfg.vault_root}; set THINKWEAVE_VAULT, or run `weave init`")
     project = _project(cfg, args.project)
 
     print(_sync(cfg))
@@ -65,7 +65,7 @@ def _check_version(cfg: Config) -> None:
         return
     wanted, running = pin.read_text(encoding="utf-8").strip(), weave_version()
     if running != wanted:
-        _fail(f"this is weave {running}, but {pin} names {wanted}. Install that one, then start again")
+        fail(f"this is weave {running}, but {pin} names {wanted}. Install that one, then start again")
 
 
 def _project(cfg: Config, named: str) -> str:
@@ -74,7 +74,7 @@ def _project(cfg: Config, named: str) -> str:
     project = detect_project()
     for folder, what in ((cfg.rsi_rail, "policy repo"), (cfg.vault_root, "vault")):
         if folder and project == normalize_project_name(Path(folder).resolve().name):
-            _fail(
+            fail(
                 f"this folder is the {what} ({project}), which is not what the "
                 "session is about. Name the project with --project"
             )
@@ -86,12 +86,12 @@ def _sync(cfg: Config) -> str:
     if not vault_git.is_git_vault(cfg.vault_root):
         return "Vault: not in git, so nothing was pulled."
     try:
-        result = sync_vault(cfg)
+        result, twice = sync_vault(cfg)
     except vault_git.VaultGitError as exc:
         return f"Vault: NOT up to date. {describe(exc)}"
     if not result.remote:
         return "Vault: has no remote, so nothing was pulled."
-    return f"Vault: up to date, {len(result.pulled)} file(s) pulled."
+    return "\n".join([f"Vault: up to date, {len(result.pulled)} file(s) pulled.", *twice])
 
 
 def _build_index(cfg: Config) -> None:
@@ -125,7 +125,7 @@ def reading_session(cfg: Config, args: argparse.Namespace) -> sessions.Session |
     try:
         return sessions.current_session(cfg, args.session)
     except sessions.SessionError as exc:
-        _fail(str(exc))
+        fail(str(exc))
 
 
 def log_read(
@@ -143,6 +143,6 @@ def log_read(
         print(f"warning: this read is not in the session's log: {exc}", file=sys.stderr)
 
 
-def _fail(message: str) -> NoReturn:
+def fail(message: str) -> NoReturn:
     print(f"error: {message}", file=sys.stderr)
     sys.exit(1)

@@ -1,6 +1,6 @@
 """``weave sync`` / ``weave sync setup``: the vault's git repository.
 
-Thin wrapper over ``core/vault_git.py``.
+Thin wrapper over ``core/vault_git.py`` and ``operations/vault_sync.py``.
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ import sys
 
 from thinkweave.core import vault_git
 from thinkweave.core.config import Config, load_config
+from thinkweave.operations.vault_sync import describe, sync_vault
 
 
 def cmd_sync(args: argparse.Namespace) -> None:
@@ -22,20 +23,6 @@ def cmd_sync(args: argparse.Namespace) -> None:
     except vault_git.VaultGitError as exc:
         print(f"error: {describe(exc)}", file=sys.stderr)
         sys.exit(1)
-
-
-def describe(exc: vault_git.VaultGitError) -> str:
-    """The message, with a line for each file in conflict."""
-    lines = [str(exc)]
-    for path, reason in getattr(exc, "files", {}).items():
-        lines.append(f"  conflict: {path}" + (f" ({reason})" if reason else ""))
-    return "\n".join(lines)
-
-
-def sync_vault(cfg: Config) -> vault_git.SyncResult:
-    from thinkweave.operations.tasks import merge_task_notes
-
-    return vault_git.sync(cfg, merge_task_notes)
 
 
 def _setup(cfg: Config, remote: str) -> None:
@@ -65,8 +52,10 @@ def _setup(cfg: Config, remote: str) -> None:
 
 
 def _sync(cfg: Config) -> None:
-    result = sync_vault(cfg)
+    result, twice = sync_vault(cfg)
     print(
         f"Committed: {result.committed}, Pulled: {len(result.pulled)}, "
         f"Pushed: {'yes' if result.pushed else 'no'}"
     )
+    for line in twice:
+        print(line)
