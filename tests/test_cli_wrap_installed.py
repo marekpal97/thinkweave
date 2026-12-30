@@ -50,6 +50,17 @@ def test_the_wrap_text_ships_and_prints_in_full(installed, tmp_path):
     assert printed.strip() == (REPO / "commands" / "wrap.md").read_text(encoding="utf-8").strip()
 
 
+def test_no_hook_is_wired_to_a_launcher_that_did_not_ship(installed, tmp_path):
+    code = (
+        "from thinkweave.surfaces.hooks.install import _build_installed_settings as build\n"
+        "try: build({})\n"
+        "except FileNotFoundError as e: print(e)"
+    )
+    assert "must be installed from a thinkweave repo checkout" in run(
+        installed, tmp_path, "python", "-c", code
+    )
+
+
 def test_the_manifest_of_a_hooked_session_is_complete(installed, tmp_path):
     rail = init_repo(tmp_path / "rail")
     code = (
