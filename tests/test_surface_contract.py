@@ -156,7 +156,9 @@ class TestCliSurface:
         # added 2026-11-01: 53 → 54.
         # `weave policy` (inventory — the knob inventory rendered from the
         # Config field metadata, dec-db6baaab) added 2026-11-01: 54 → 55.
-        assert len(_DISPATCH) == 55
+        # `weave sync` (sync / setup: the vault as a git repository) added
+        # 2026-12-30: 55 → 56.
+        assert len(_DISPATCH) == 56
 
     def test_dispatch_handlers_resolve(self):
         for name, handler in _DISPATCH.items():

@@ -660,6 +660,19 @@ def add_admin_subparsers(sub) -> None:
 
     sub.add_parser("init", help="Initialize a new vault")
 
+    p_sync = sub.add_parser(
+        "sync",
+        help=(
+            "Commit the vault, merge the remote's changes and push. "
+            "`weave sync setup` puts the vault in git first."
+        ),
+    )
+    sync_sub = p_sync.add_subparsers(dest="sync_action")
+    p_sync_setup = sync_sub.add_parser(
+        "setup", help="Make the vault a git repository; commits nothing."
+    )
+    p_sync_setup.add_argument("--remote", default="", help="URL of the remote to sync with.")
+
     p_prune_orphans = sub.add_parser(
         "prune-orphans",
         help="Delete empty/abandoned session folders (no derived notes, no events, no commits)",

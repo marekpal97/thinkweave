@@ -5,6 +5,18 @@ Notable changes to ThinkWeave. Versioning is SemVer on a 0.x contract: the
 
 ## [Unreleased]
 
+### Added
+
+- `weave sync setup` puts a vault in git with ignore rules and an optional
+  remote. `weave sync` commits, merges the remote's `main` and pushes. It
+  needs git 2.38 or later. A vault that is not in git works as before.
+- The user-scope `config.toml` accepts `weave_dir`, which wins over the
+  vault's own key.
+
+### Fixed
+
+- `weave config set-vault` keeps the other keys in the user-scope file.
+
 ## [0.4.0] — 2026-11-16
 
 Two headlines. **Self-improvement rail:** the values and texts a person
