@@ -26,10 +26,11 @@ from pathlib import Path, PurePosixPath
 
 import yaml
 
+from thinkweave.core.buffer import mirror_live_buffers
 from thinkweave.core.config import Config
 from thinkweave.core.fswrite import atomic_write_text, replace_between
 from thinkweave.core.task_contract import TASK_ID_RE, TASK_KIND, validate_task_note
-from thinkweave.core.vault import parse_frontmatter
+from thinkweave.core.vault import indexed_session_folders, parse_frontmatter
 
 log = logging.getLogger(__name__)
 
@@ -113,6 +114,7 @@ class SyncResult:
     committed: int = 0  # files committed here
     pulled: list[str] = field(default_factory=list)  # vault-relative paths
     pushed: bool = False
+    remote: bool = False  # there is one to sync with
 
 
 def is_git_vault(vault_root: Path) -> bool:
@@ -158,6 +160,8 @@ def setup(cfg: Config, generated: list[str], remote: str = "") -> SetupResult:
 def sync(cfg: Config, merge_task: MergeTask) -> SyncResult:
     """Commit, pull, merge, index and push the vault's ``main``.
 
+    First each live session buffer is copied into its session folder, so a
+    machine that goes away before the wrap does not take the ledger with it.
     Without a remote it only commits. Work that does not merge is pushed to a
     branch of its own, and ``main`` stays as it was. Raises :class:`VaultGitError` when a
     step fails; what was committed stays committed and goes out with the next
@@ -170,13 +174,17 @@ def sync(cfg: Config, merge_task: MergeTask) -> SyncResult:
         )
     _require_git()
     with _sync_lock(cfg):
+        try:
+            mirror_live_buffers(cfg.weave_dir, indexed_session_folders(cfg))
+        except OSError as exc:
+            raise VaultGitError(f"the open sessions could not be saved: {exc}") from exc
         return _sync(cfg, merge_task)
 
 
 def _sync(cfg: Config, merge_task: MergeTask) -> SyncResult:
     root = cfg.vault_root
-    result = SyncResult()
     has_remote = REMOTE in _git(root, "remote").split()
+    result = SyncResult(remote=has_remote)
     refused = ""
     for _ in range(MAX_ROUNDS):
         result.committed += _commit(root, has_remote, merge_task)

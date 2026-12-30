@@ -259,6 +259,27 @@ def indexed_session_path(cfg: Config, session_id: str) -> Path | None:
     )
 
 
+def indexed_session_folders(cfg: Config) -> dict[str, Path]:
+    """The folder of every indexed session note, by its ``source_session``.
+    Read-only like :func:`_index_probe`; empty when the index does not answer."""
+    import sqlite3
+
+    if not cfg.index_db.exists():
+        return {}
+    try:
+        db = sqlite3.connect(f"file:{cfg.index_db}?mode=ro", uri=True, timeout=1.0)
+        try:
+            rows = db.execute(
+                "SELECT json_extract(frontmatter, '$.source_session'), path "
+                "FROM notes WHERE type = 'session'"
+            ).fetchall()
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return {}
+    return {str(key): (cfg.vault_root / path).parent for key, path in rows if key}
+
+
 def find_session_note_by_source(
     vm: VaultManager, session_id: str, project: str = ""
 ) -> Path | None:
