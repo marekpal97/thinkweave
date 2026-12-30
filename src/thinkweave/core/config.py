@@ -1311,6 +1311,14 @@ def tracker_project(ref: str, vault_root: Path) -> str:
     return name if (vault_root / "projects" / name).is_dir() else ""
 
 
+def _is_vault(folder: Path) -> bool:
+    """Whether ``folder`` is the configured vault. Its repository holds the
+    notes of every project, so it names none."""
+    return (folder / "config" / "sources.yaml").exists() and (
+        load_config().vault_root.resolve() == folder.resolve()
+    )
+
+
 def _raw_project(cwd: str) -> str:
     """The project name before normalization: env var, git repo, or cwd.
 
@@ -1328,7 +1336,7 @@ def _raw_project(cwd: str) -> str:
 
     # Walk up to find a .git directory — use that repo's directory name
     for parent in [cwd_path, *cwd_path.parents]:
-        if (parent / ".git").exists():
+        if (parent / ".git").exists() and not _is_vault(parent):
             return parent.name
         if parent == parent.parent:
             break

@@ -11,15 +11,23 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import uuid
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from thinkweave.core import harness
-from thinkweave.core.buffer import append_event, buffer_path, record_model, started_path
+from thinkweave.core import harness, vault_git
+from thinkweave.core.buffer import (
+    append_event,
+    buffer_path,
+    record_model,
+    session_model,
+    started_path,
+)
 from thinkweave.core.config import Config
+from thinkweave.core.events import hook_prompt
 from thinkweave.core.schemas import NoteType
 from thinkweave.core.vault import (
     VaultManager,
@@ -35,6 +43,10 @@ SESSION_ENV = "THINKWEAVE_SESSION"
 #: ``lifecycle`` of the startup event that ``weave start`` writes. A hook writes
 #: the harness's own word there.
 STARTED = "weave-start"
+
+#: A session that nothing was logged to for this long is no longer the one that
+#: an unnamed command means. It stays open under its name.
+IDLE_SECONDS = 24 * 3600
 
 
 class SessionError(RuntimeError):
@@ -131,6 +143,7 @@ def create_session_note(
         "harness_session": harness_session,
         "model": model,
         "logical_session": logical_session,
+        "vault_commit": vault_git.commit(vm.root),
     }
     return vm.create_note(
         NoteType.SESSION,
@@ -159,7 +172,7 @@ def open_session(
     it is a new one under its own key: a thread can hold several pieces of work,
     and each is wrapped on its own.
     """
-    if harness_session and _hooks_record(cfg, harness_session):
+    if harness_session and hooks_record(cfg, harness_session):
         session = Session(harness_session, harness_name)
     else:
         session = Session(str(uuid.uuid4()), harness_name, harness_session)
@@ -186,21 +199,49 @@ def open_session(
     return session
 
 
+def provenance(
+    cfg: Config, key: str, harness_name: str, *, ts: str, cwd: str, model: str = "",
+    hooks: bool = True,
+) -> list[dict]:
+    """The events that name what a session began from: the commit of its folder
+    and the manifest it runs under, with the commit of a vault in git beside it.
+    Raises ``RuntimeError`` like :func:`~thinkweave.core.manifest.collect`."""
+    from thinkweave.core import manifest
+    from thinkweave.operations.tasks import head_sha
+
+    stamp = {"manifest": manifest.collect(cfg, harness_name, model=model, cwd=cwd, hooks=hooks)}
+    if vault := vault_git.commit(cfg.vault_root):
+        stamp["vault"] = vault
+    common = {"ts": ts, "session_id": key}
+    sha = head_sha(cwd)
+    base = [{**common, "type": "base", "hash": sha}] if sha else []
+    return [*base, {**common, "type": "manifest", **stamp}]
+
+
 def record_startup(cfg: Config, session: Session, startup: Startup) -> None:
-    """Log what ``weave start`` served, as the SessionStart hook does."""
+    """Log what ``weave start`` served, as the SessionStart hook does. In a
+    session that it opened, log what the session began from too."""
+    buffer = buffer_path(cfg.weave_dir, session.key)
     event = startup.event | {"lifecycle": STARTED, "surface": session.harness}
-    append_event(buffer_path(cfg.weave_dir, session.key), event, harness=session.harness)
+    append_event(buffer, event, harness=session.harness)
+    if not started_path(cfg.weave_dir, session.key).exists():
+        return
+    for event in provenance(
+        cfg, session.key, session.harness, ts=datetime.now(timezone.utc).isoformat(),
+        cwd=os.getcwd(), model=session_model(cfg.weave_dir, session.key), hooks=False,
+    ):
+        append_event(buffer, event, harness=session.harness)
 
 
-def _hooks_record(cfg: Config, harness_session: str) -> bool:
-    """Whether hooks record this harness session. Other commands write to its
-    buffer too, so only what a hook alone writes counts."""
+def hooks_record(cfg: Config, key: str) -> bool:
+    """Whether hooks record the session under this key. Other commands write to
+    its buffer too, so only what a hook alone writes counts."""
     from thinkweave.operations.verdicts import Ledger
 
     return any(
-        event.get("type") == "prompt"
+        hook_prompt(event)
         or (event.get("type") == "startup" and event.get("lifecycle") != STARTED)
-        for event in Ledger.read(cfg, harness_session).events
+        for event in Ledger.read(cfg, key).events
     )
 
 
@@ -211,13 +252,15 @@ def current_session(cfg: Config, named: str = "") -> Session | None:
     """The open session that this command belongs to; None when there is none.
 
     In this order: ``named``, ``$THINKWEAVE_SESSION``, the running harness's own
-    session, and the sessions ``weave start`` opened on this machine. Raises
+    session, and the sessions ``weave start`` opened on this machine that are
+    still in use. Raises
     :class:`SessionError` when the name is unknown or several sessions fit.
     """
     started = _started(cfg)
     if named := named or os.environ.get(SESSION_ENV, ""):
         return started.get(named) or _by_name(cfg, named)
 
+    started = {key: s for key, s in started.items() if not _idle(cfg, key)}
     harness_name, thread = harness.env_session()
     fits = [s for s in started.values() if thread and s.harness_session == thread]
     if not fits and thread and _exists(cfg, thread):
@@ -243,6 +286,16 @@ def _started(cfg: Config) -> dict[str, Session]:
             continue  # closed meanwhile, or cut off while it was written
         found[session.key] = session
     return found
+
+
+def _idle(cfg: Config, key: str) -> bool:
+    """Whether the last thing logged to a started session is long ago."""
+    times = [
+        path.stat().st_mtime
+        for path in (started_path(cfg.weave_dir, key), buffer_path(cfg.weave_dir, key))
+        if path.exists()
+    ]
+    return time.time() - max(times, default=0) > IDLE_SECONDS
 
 
 def _exists(cfg: Config, key: str) -> bool:

@@ -45,11 +45,12 @@ _FULL_SHA_RE = re.compile(r"[0-9a-f]{40}")
 HARNESS_SETTINGS_KEYS = ("model", "effortLevel", "outputStyle", "tui")
 
 
-def collect(cfg, harness: str, *, model: str = "", cwd: str = "") -> dict:
+def collect(cfg, harness: str, *, model: str = "", cwd: str = "", hooks: bool = True) -> dict:
     """The manifest for a stint starting now, under ``harness``. ``model``
     is the one the harness reported running (a hook input's ``model``); it
     wins over the settings file's. ``cwd`` is the directory the stint works
-    in, the process's own when empty. A configured rsi-rail that is not a
+    in, the process's own when empty. Without ``hooks`` none ran, so the
+    manifest names no hook event and no hook value in force. A configured rsi-rail that is not a
     committed git repo raises ``RuntimeError``: a round cannot name a
     policy that does not exist."""
     manifest = {"harness": harness, "readers": _readers(cwd)}
@@ -58,7 +59,9 @@ def collect(cfg, harness: str, *, model: str = "", cwd: str = "") -> dict:
     profile = _profile(harness)
     if settings := _harness_settings(profile, model):
         manifest["harness_settings"] = settings
-    if profile is not None:
+    if not hooks:
+        manifest["hook_events"] = []
+    elif profile is not None:
         events, foreign = _registrations(cfg, profile)
         if events:
             manifest["hook_events"] = events

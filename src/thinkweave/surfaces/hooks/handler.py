@@ -794,27 +794,21 @@ def _record_base(cfg, session_id: str, now: str, cwd: str, *, model: str = "") -
     fixed mid-session still stamps the session's round. ``model`` is the
     hook input's, else the one an earlier hook of this session reported.
     """
-    from thinkweave.core import manifest
-    from thinkweave.operations.tasks import head_sha
+    from thinkweave.operations.sessions import provenance
 
     state = session_state_dir(cfg.weave_dir, session_id)
     marker = state / "base"
     if marker.exists():
         return
-    stamp = manifest.collect(
-        cfg, _harness_id(), model=model or session_model(cfg.weave_dir, session_id), cwd=cwd,
+    events = provenance(
+        cfg, session_id, _harness_id(), ts=now, cwd=cwd,
+        model=model or session_model(cfg.weave_dir, session_id),
     )
     state.mkdir(parents=True, exist_ok=True)
     if not _claim_once(marker):
         return
-    sha = head_sha(cwd)
-    if sha:
-        _buffer_event(cfg.weave_dir, session_id, {
-            "ts": now, "type": "base", "session_id": session_id, "hash": sha,
-        })
-    _buffer_event(cfg.weave_dir, session_id, {
-        "ts": now, "type": "manifest", "session_id": session_id, "manifest": stamp,
-    })
+    for event in events:
+        _buffer_event(cfg.weave_dir, session_id, event)
 
 
 def _bind_dispatched_session(

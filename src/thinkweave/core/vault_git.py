@@ -26,6 +26,7 @@ from pathlib import Path, PurePosixPath
 
 import yaml
 
+from thinkweave.core._utils import git_stdout
 from thinkweave.core.buffer import mirror_live_buffers
 from thinkweave.core.config import Config
 from thinkweave.core.fswrite import atomic_write_text, replace_between
@@ -121,6 +122,12 @@ def is_git_vault(vault_root: Path) -> bool:
     """True iff the vault is the top level of its own repository. A vault
     inside some other repository is not one. Makes no git call."""
     return (vault_root / ".git").exists()
+
+
+def commit(vault_root: Path) -> str:
+    """The commit the vault is at; ``""`` for a vault without one, and for one
+    that is not in git."""
+    return git_stdout("rev-parse", "HEAD", cwd=str(vault_root)) if is_git_vault(vault_root) else ""
 
 
 def setup(cfg: Config, generated: list[str], remote: str = "") -> SetupResult:

@@ -46,7 +46,10 @@ def cmd_start(args: argparse.Namespace) -> None:
     session = sessions.open_session(
         cfg, project, harness_name=name, harness_session=thread, model=args.model
     )
-    sessions.record_startup(cfg, session, startup)
+    try:
+        sessions.record_startup(cfg, session, startup)
+    except RuntimeError as exc:
+        print(f"warning: the session does not name what it runs under: {exc}", file=sys.stderr)
 
     print(f"Project: {project}")
     print(f"Session: {session.key}\n")
@@ -69,11 +72,12 @@ def _project(cfg: Config, named: str) -> str:
     if named:
         return normalize_project_name(named)
     project = detect_project()
-    if cfg.rsi_rail and project == normalize_project_name(Path(cfg.rsi_rail).resolve().name):
-        _fail(
-            f"this folder is the policy repo ({project}), which is not what the "
-            "session is about. Name the project with --project"
-        )
+    for folder, what in ((cfg.rsi_rail, "policy repo"), (cfg.vault_root, "vault")):
+        if folder and project == normalize_project_name(Path(folder).resolve().name):
+            _fail(
+                f"this folder is the {what} ({project}), which is not what the "
+                "session is about. Name the project with --project"
+            )
     return project
 
 

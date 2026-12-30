@@ -282,6 +282,12 @@ class Prompt:
     classification: str | None = None
 
 
+def hook_prompt(event: dict) -> bool:
+    """Whether a hook wrote this prompt event. A wrap marks the prompts it adds
+    to a session without hooks with their ``origin``."""
+    return event.get("type") == "prompt" and not event.get("origin")
+
+
 def parse_ts(raw: str) -> datetime:
     """Tolerant ISO timestamp parser for prompt events.
 

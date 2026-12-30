@@ -19,6 +19,7 @@ import pytest
 import thinkweave
 from tests.conftest import Machine, read_jsonl, run_git, vault_note
 from thinkweave.core.config import Config
+from thinkweave.core.task_contract import _ROUND_CHECKERS
 from thinkweave.core.vault import VaultManager, find_session_note_by_source, read_session_fm
 
 REPO = Path(__file__).resolve().parent.parent
@@ -58,6 +59,9 @@ def rail(machine: Machine, tmp_path: Path, pin: str = "") -> Path:
     (repo / "thinkweave" / "config.toml").touch()
     if pin:
         (repo / "thinkweave" / "weave-version").write_text(pin + "\n")
+    run_git("init", "-q", cwd=repo)
+    run_git("add", ".", cwd=repo)
+    run_git("commit", "-qm", "x", cwd=repo)
     machine.env["THINKWEAVE_RSI_RAIL"] = str(repo)
     return repo
 
@@ -104,6 +108,47 @@ def test_a_buffer_that_no_hook_wrote_is_not_a_hook_session(laptop):
     laptop.weave("task", "open", "--title", "A task", "--project", "demo")
     assert (laptop.vault / ".weave/buffer/thread.jsonl").exists()
     assert key(laptop.weave("start")) != "thread"
+
+
+def test_it_records_what_the_session_began_from(pair, tmp_path):
+    """The policy repo and the vault each by commit, and no hook that did not run."""
+    laptop, _ = pair
+    repo = rail(laptop, tmp_path)
+    session = key(laptop.weave("start", "--harness", "claude-code", "--model", "m-1"))
+
+    events = read_jsonl(laptop.vault / f".weave/buffer/{session}.jsonl")
+    [stamp] = [e for e in events if e["type"] == "manifest"]
+    assert stamp["vault"] == laptop.git("rev-parse", "HEAD")
+    assert read_session_fm(note_of(laptop, session))["vault_commit"] == stamp["vault"]
+    manifest = stamp["manifest"]
+    assert manifest["rsi_rail"]["commit"] == run_git("rev-parse", "HEAD", cwd=repo)
+    assert len(manifest["readers"]["thinkweave"]) == 40
+    assert manifest["harness_settings"]["model"] == "m-1"
+    assert manifest["hook_events"] == [] and "effective" not in manifest
+    assert _ROUND_CHECKERS["manifest"](manifest, "manifest") == []
+
+
+def test_a_policy_repo_without_a_commit_costs_the_record_not_the_session(laptop, tmp_path):
+    shutil.rmtree(rail(laptop, tmp_path) / ".git")
+    out = laptop.weave("start")
+    assert "warning: the session does not name what it runs under" in out
+    assert key(out)
+
+
+def test_a_session_left_for_a_day_is_not_the_current_one(laptop):
+    left = key(laptop.weave("start", "--harness", "some-product"))
+    for path in (laptop.vault / ".weave/buffer").rglob(f"{left}*"):
+        os.utime(path, (0, 0))
+    current = key(laptop.weave("start", "--harness", "some-product"))
+
+    laptop.weave("search", "zebra")
+    laptop.weave("search", "quagga", "--session", left)
+    logged = {
+        s: [e["args"]["query"] for e in read_jsonl(laptop.vault / f".weave/buffer/{s}.jsonl")
+            if e["type"] == "retrieval"]
+        for s in (left, current)
+    }
+    assert logged == {left: ["quagga"], current: ["zebra"]}
 
 
 # --- The context it prints ---
@@ -242,13 +287,23 @@ def test_an_installed_copy_is_known_by_its_commit(laptop, tmp_path):
 
 def test_the_home_repo_is_not_a_project(laptop, tmp_path, monkeypatch):
     repo = rail(laptop, tmp_path)
-    (repo / ".git").mkdir()
     del laptop.env["THINKWEAVE_PROJECT"]
     monkeypatch.chdir(repo)
     laptop.env["PYTHONPATH"] = os.pathsep.join(p for p in sys.path if p)
 
     assert "--project" in laptop.weave("start", fails=True)
     assert "Project: my_topic" in laptop.weave("start", "--project", "my-topic")
+
+
+def test_the_vault_is_not_a_project(pair, monkeypatch):
+    laptop, _ = pair
+    del laptop.env["THINKWEAVE_PROJECT"]
+    laptop.env["PYTHONPATH"] = os.pathsep.join(p for p in sys.path if p)
+    monkeypatch.chdir(laptop.vault)
+    assert "this folder is the vault" in laptop.weave("start", fails=True)
+    # As in a vault that is not in git: the name of the folder itself.
+    monkeypatch.chdir(laptop.vault / "projects" / "demo")
+    assert "Project: demo" in laptop.weave("start")
 
 
 def test_a_wrong_vault_path_is_not_made_into_a_vault(laptop, tmp_path):
