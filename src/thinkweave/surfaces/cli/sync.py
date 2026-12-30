@@ -21,8 +21,8 @@ def cmd_sync(args: argparse.Namespace) -> None:
             _sync(cfg)
     except vault_git.VaultGitError as exc:
         print(f"error: {exc}", file=sys.stderr)
-        for path in getattr(exc, "files", []):
-            print(f"  conflict: {path}", file=sys.stderr)
+        for path, reason in getattr(exc, "files", {}).items():
+            print(f"  conflict: {path}" + (f" ({reason})" if reason else ""), file=sys.stderr)
         sys.exit(1)
 
 
@@ -53,7 +53,9 @@ def _setup(cfg: Config, remote: str) -> None:
 
 
 def _sync(cfg: Config) -> None:
-    result = vault_git.sync(cfg)
+    from thinkweave.operations.tasks import merge_task_notes
+
+    result = vault_git.sync(cfg, merge_task_notes)
     print(
         f"Committed: {result.committed}, Pulled: {len(result.pulled)}, "
         f"Pushed: {'yes' if result.pushed else 'no'}"

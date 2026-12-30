@@ -63,7 +63,7 @@ weave skill {list|show <name>}                # inspect commands/*.md frontmatte
 weave sources {list|show <slug>}              # inspect source-type registry
 weave prune-orphans [--yes]                   # delete abandoned session folders (used by /wrap)
 weave session-id                              # print the running harness's session id (its session_id_envs value: CLAUDE_CODE_SESSION_ID / PI_SESSION_ID / CODEX_SESSION_ID); exit 1 empty when headless. /wrap reads it to land on the hook-created note, harness-neutrally (#103)
-weave sync                                    # commit the vault, merge the remote's main and push; a vault with no remote only commits. A conflict changes neither main nor the files: it lists them and exits 1
+weave sync                                    # commit the vault, merge the remote's main, index what changed and push; a vault with no remote only commits. A conflict changes neither main nor the files: it pushes the work to a conflict/ branch, lists the files and exits 1
 weave sync setup [--remote URL]               # make the vault a git repository: ignore rules, union merge for the ledger, remote. Commits nothing; names files over GitHub's 100 MB limit
 weave wrap-finalize <ses-id> [--project X]    # deterministic tail of /wrap: verdicts→prune→index→judge→landing→drift (--json for headless; --verdicts '<json>' appends the wrap LLM's prompt verdicts — feedback registers + probe labels — as events, #101)
 weave seam {surface|commit}                   # memory-seam (CC auto-memory ↔ vault): dirty-diff + write durable map (dream-seam-worker's hands)

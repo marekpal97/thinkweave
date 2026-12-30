@@ -9,103 +9,12 @@ container.
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
-import sys
 from pathlib import Path
 
-import pytest
-
-from tests.conftest import run_git
+from tests.conftest import SESSION, Machine, run_git, vault_note as note
 
 LIMIT = 100 * 1024 * 1024
-
-
-class Machine:
-    """One computer: its own home and its own copy of the vault."""
-
-    def __init__(self, root: Path):
-        self.vault = root / "vault"
-        self.bin = root / "bin"
-        self.bin.mkdir(parents=True)
-        self.env = {
-            "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
-            "HOME": str(root / "home"),
-            "XDG_CONFIG_HOME": str(root / "xdg"),
-            "GIT_CONFIG_GLOBAL": str(root / "no-gitconfig"),
-            "GIT_CONFIG_NOSYSTEM": "1",
-            "THINKWEAVE_VAULT": str(self.vault),
-        }
-
-    def start(self, *args: str) -> subprocess.Popen[str]:
-        return subprocess.Popen(
-            [sys.executable, "-m", "thinkweave", *args],
-            env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        )
-
-    def weave(self, *args: str, fails: bool = False) -> str:
-        """Everything the command printed; its exit code must fit ``fails``."""
-        process = self.start(*args)
-        out, err = process.communicate(timeout=120)
-        assert (process.returncode != 0) is fails, out + err
-        return out + err
-
-    def git(self, *args: str) -> str:
-        return run_git(*args, cwd=self.vault)
-
-    def tracked(self) -> list[str]:
-        return self.git("ls-files").splitlines()
-
-    def write(self, name: str, text: str) -> Path:
-        path = self.vault / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8", newline="\n")
-        return path
-
-    def fake_git(self, script: str) -> None:
-        """Put a ``git`` on the PATH that runs ``script``; $REAL is the real one."""
-        shim = self.bin / "git"
-        shim.write_text(f"#!/bin/sh\nREAL={shutil.which('git')}\n{script}\n")
-        shim.chmod(0o755)
-
-
-SESSION = "projects/demo/sessions/s1-2026-12-30"
-
-
-def note(note_id: str, text: str) -> str:
-    return (
-        f"---\ntype: note\nid: {note_id}\ndate: 2026-12-30\nproject: demo\n"
-        f"concepts: [git]\n---\n\n# {text}\n"
-    )
-
-
-@pytest.fixture
-def remote(tmp_path: Path) -> Path:
-    run_git("init", "-q", "--bare", "-b", "main", "remote.git", cwd=tmp_path)
-    return tmp_path / "remote.git"
-
-
-@pytest.fixture
-def laptop(tmp_path: Path) -> Machine:
-    """A machine with a generated vault that is not in git yet."""
-    machine = Machine(tmp_path / "laptop")
-    machine.vault.mkdir()
-    machine.weave("init")
-    machine.write(f"{SESSION}/session.md", note("ses-00000001", "A session"))
-    machine.write(f"{SESSION}/found.md", note("n-00000001", "Zebra migration"))
-    for ledger in (f"{SESSION}/events.jsonl", f"{SESSION}/retrieval_log.jsonl", "verdicts.jsonl"):
-        machine.write(ledger, '{"n": 1}\n')
-    return machine
-
-
-@pytest.fixture
-def pair(tmp_path: Path, laptop: Machine, remote: Path) -> tuple[Machine, Machine]:
-    """The laptop, synced, and a second machine that works from a clone."""
-    laptop.weave("sync", "setup", "--remote", str(remote))
-    laptop.weave("sync")
-    other = Machine(tmp_path / "other")
-    run_git("clone", "-q", str(remote), str(other.vault), cwd=tmp_path)
-    return laptop, other
 
 
 def head(remote: Path) -> str:

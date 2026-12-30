@@ -355,8 +355,11 @@ The user's private `rsi-rail` repo (one folder per reader; see dec-6d5f1913) may
 `weave sync setup` makes the vault a git repository and `weave sync` keeps its `main` level with a remote. Both live in `core/vault_git.py`, the only module that runs git on the vault. A vault that is not the top level of its own repository is untouched by all of this.
 
 - **What is tracked.** The notes, `config/`, and the session ledger (`events.jsonl`, `retrieval_log.jsonl`, `verdicts.jsonl`). Machine state (`.weave/`, a `weave_dir` inside the vault), `.obsidian/`, `.trash/`, `.env`, the regenerated landing files and imported ChatGPT conversations are ignored. The rules sit in a marked block in the vault's `.gitignore`.
-- **How a merge runs.** Commit, fetch, `git merge-tree` outside the working tree, then one fast-forward of the live files. If a file changes meanwhile, the sync commits it and starts again. A conflict leaves the remote and the live files as they were. This needs git 2.38 or later.
-- **How lines combine.** `*.jsonl` uses git's union merge, so both sides' lines stay. Every other file uses the normal three-way merge.
+- **How a merge runs.** Commit, fetch, `git merge-tree` outside the working tree, a check of the files both sides changed, then one fast-forward of the live files. If a file changes meanwhile, the sync commits it and starts again. This needs git 2.38 or later.
+- **How two versions combine.** `*.jsonl` uses git's union merge, so both sides' lines stay. A task note goes through `merge_task_notes` in `operations/tasks.py`: rounds combine by session ref, list fields item by item, and a single value comes from the side that changed it. Every other file uses git's three-way merge.
+- **What is checked.** Each file that a merge combined may hold no conflict marker, and a note's frontmatter must be valid YAML with no field set twice. A task note must also pass its contract. A defect that one side already had does not block the sync. A merge that someone finished by hand gets the same check before the push.
+- **What happens to a conflict.** `main` and the live files stay as they were. The machine's commits go to a branch `conflict/<host>-<commit>`, and the files are listed. `git merge origin/main` in the vault and another sync resolve it; the sync settles task notes itself. A conflict branch whose work reached `main` is removed by the next push.
+- **How the index follows.** Before the push, a sync indexes every file changed since the last commit it indexed (`refs/weave/indexed`, local to the clone). That includes deleted notes and ledger files whose `session.md` did not change. If indexing fails, the push still runs and the next sync tries again.
 
 ### `PRIORITIES.yaml` — discover bias + intake registries
 
