@@ -25,6 +25,7 @@ from thinkweave.core.vault import (
     VaultManager,
     find_session_note_by_source,
     parse_frontmatter,
+    read_session_fm,
     render_frontmatter,
     strip_section,
 )
@@ -67,6 +68,9 @@ class ExtractOutcome:
     error: str = ""
     skipped_reason: str = ""
     ref_evidence: RefEvidence = field(default_factory=RefEvidence)
+    lacks_prompts: bool = False
+    """The wrap has to be given the prompts: neither a hook nor a transcript on
+    this machine kept them."""
 
     @property
     def all_created(self) -> list[NoteMeta]:
@@ -618,8 +622,24 @@ def extract_session(
 
     idx.index_file(session_path)
     idx.close()
+    outcome.lacks_prompts = _lacks_prompts(cfg, session_path)
 
     return outcome
+
+
+def _lacks_prompts(cfg: Config, session_path: Path) -> bool:
+    from thinkweave.operations.sessions import started_note_id
+    from thinkweave.operations.transcript_prompts import typed_prompts
+    from thinkweave.operations.verdicts import Ledger
+
+    fields = read_session_fm(session_path) or {}
+    key = str(fields.get("source_session") or "")
+    if not key or not started_note_id(cfg, key):
+        return False
+    held = Ledger.read(cfg, key, session_path.parent).events
+    return not any(e.get("type") == "prompt" for e in held) and not typed_prompts(
+        str(fields.get("harness") or ""), str(fields.get("harness_session") or "")
+    )
 
 
 def format_extract_report(out: ExtractOutcome) -> str:
@@ -665,10 +685,10 @@ def format_extract_report(out: ExtractOutcome) -> str:
     elif out.created_notes:
         project = out.created_notes[0].frontmatter.get("project", "") or ""
     finalize_arg = out.session_note_id or out.session_id
+    line = f"▶ To finalize: weave wrap-finalize {finalize_arg}"
     if project:
-        lines.append(
-            f"▶ To finalize: weave wrap-finalize {finalize_arg} --project {project}"
-        )
-    else:
-        lines.append(f"▶ To finalize: weave wrap-finalize {finalize_arg}")
+        line += f" --project {project}"
+    if out.lacks_prompts:
+        line += " --prompts <file>"
+    lines.append(line)
     return "\n".join(lines)

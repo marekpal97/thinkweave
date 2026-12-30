@@ -44,6 +44,11 @@ def extract(machine: Machine, session: str, *flags: str, fails: bool = False, **
     )
 
 
+def finalize_line(report: str) -> str:
+    [line] = [line for line in report.splitlines() if "To finalize:" in line]
+    return line
+
+
 def wrap(machine: Machine, session: str, *flags: str, fails: bool = False, **supplied) -> dict:
     """Wrap a session; the JSON report."""
     args = ["wrap-finalize", session, "--json", *flags]
@@ -112,10 +117,12 @@ def test_a_second_wrap_adds_only_what_is_new(laptop):
 
 def test_a_wrap_that_knows_no_prompts_says_so(laptop):
     session = key(laptop.weave("start", "--harness", "some-product"))
-    extract(laptop, session)
+    assert finalize_line(extract(laptop, session)).endswith(" --project demo --prompts <file>")
     [error] = wrap(laptop, session, fails=True)["errors"]
     assert "--prompts" in error
     assert not wrap(laptop, session, prompts=["hello"])["errors"]
+    # A session that holds its prompts needs no file to be wrapped again.
+    assert "--prompts" not in finalize_line(extract(laptop, session, "--force"))
 
 
 # --- Prompts from the harness's own transcript ---

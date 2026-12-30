@@ -55,7 +55,7 @@ A product that runs no hooks and offers no `weave_*` tools wraps through the `we
 
 1. **Vocabulary.** `weave concepts list --min-count 5` replaces `weave_concepts`.
 2. **Extraction.** Write the arguments of `weave_extract` to a temporary JSON file (`summary`, `insights`, `decisions`). Run `weave extract <file> --session <id>`. It writes the same notes and prints the same `▶ To finalize:` line. Add `--force` only to write a wrapped session again; it replaces that session's notes.
-3. **Prompts.** No hook stored what the user said, so `wrap-finalize` reads it from the harness's transcript on this machine. Where there is none, it fails and asks for `--prompts <file>`. Then write this file and run it again:
+3. **Prompts.** No hook stored what the user said, so `wrap-finalize` reads it from the harness's transcript on this machine. Where there is none, the `▶ To finalize:` line ends with `--prompts <file>`. Write this file first and name it there:
    ```json
    {"request": "<the task another agent handed over to you, if one did>",
     "prompts": ["<each user message, in order>"]}
