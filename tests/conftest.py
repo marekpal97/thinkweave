@@ -85,7 +85,7 @@ def read_jsonl(path: Path) -> list[dict]:
         return []
     return [
         json.loads(ln)
-        for ln in path.read_text(encoding="utf-8").splitlines()
+        for ln in path.read_text(encoding="utf-8").split("\n")
         if ln.strip()
     ]
 

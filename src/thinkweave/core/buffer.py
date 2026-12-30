@@ -150,6 +150,16 @@ def _model_path(weave_dir: Path, session_id: str) -> Path:
     return weave_dir / "buffer" / ".models" / session_id
 
 
+def opened_here(weave_dir: Path, session_id: str) -> bool:
+    """Whether this machine holds any local trace of the session."""
+    return bool(session_id) and any(
+        path.exists() for path in (
+            buffer_path(weave_dir, session_id), session_state_dir(weave_dir, session_id),
+            _model_path(weave_dir, session_id),
+        )
+    )
+
+
 def _append_unique_lines(path: Path, lines: list[str]) -> int:
     """Append archive rows idempotently after a partial prior attempt; the
     number of rows appended.
@@ -160,7 +170,7 @@ def _append_unique_lines(path: Path, lines: list[str]) -> int:
     if not lines:
         return 0
     seen = (
-        set(path.read_text(encoding="utf-8").splitlines())
+        set(path.read_text(encoding="utf-8").split("\n"))
         if path.exists()
         else set()
     )

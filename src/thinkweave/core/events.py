@@ -280,6 +280,19 @@ class Prompt:
     project: str | None = None
     cwd: str | None = None
     classification: str | None = None
+    origin: str | None = None
+    """Where a wrap took the prompt from; None when a hook captured it."""
+
+
+# Blocks the harness delivers through the prompt channel without the user
+# typing them, such as Claude Code's background-task completion notices.
+_INJECTED = re.compile(r"\s*(<(task-notification|system-reminder)>.*?</\2>\s*)+", re.S)
+
+
+def harness_injected(text: str) -> bool:
+    """Whether the prompt is only harness-injected blocks, which no reader of
+    "what the user asked" should see as the user's words."""
+    return bool(_INJECTED.fullmatch(text))
 
 
 def hook_prompt(event: dict) -> bool:
@@ -363,15 +376,7 @@ def extract_prompts(events_jsonl: Path) -> list[Prompt]:
     # guard keeps two prompts sharing a timestamp from cross-labeling.
     probe_marks: list[tuple[datetime, str]] = []
     out: list[Prompt] = []
-    for line in events_jsonl.read_text(encoding="utf-8").splitlines():
-        if not line.strip():
-            continue
-        try:
-            row = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(row, dict):
-            continue
+    for row in iter_jsonl(events_jsonl):
         if row.get("type") == "probe":
             t = parse_ts(row.get("ts", ""))
             if t != datetime.min:
@@ -390,11 +395,15 @@ def extract_prompts(events_jsonl: Path) -> list[Prompt]:
                 session_id=str(session_id),
                 project=row.get("project"),
                 cwd=row.get("cwd"),
+                origin=row.get("origin"),
             )
         )
 
     out = _collapse_echoes(
-        out, identity=lambda p: (p.session_id, p.text), ts=lambda p: p.ts
+        out,
+        # A hook can fire twice for one prompt. A wrap writes each one once.
+        identity=lambda p: (p.session_id, p.text, p.ts if p.origin else None),
+        ts=lambda p: p.ts,
     )
 
     for prompt in out:
@@ -488,7 +497,8 @@ def iter_jsonl(path: Path) -> Iterator[dict]:
     """
     if not path.exists():
         return
-    for line in path.read_text(encoding="utf-8").splitlines():
+    # Not splitlines(): a text can hold a line separator that JSON leaves as is.
+    for line in path.read_text(encoding="utf-8").split("\n"):
         if not line.strip():
             continue
         try:

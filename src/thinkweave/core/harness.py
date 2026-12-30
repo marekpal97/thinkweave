@@ -348,6 +348,12 @@ class HarnessProfile:
     then a ``task digest`` degradation must say so (conformance-enforced).
     Resolve via :meth:`load_digest_reader`."""
 
+    prompt_reader: str = ""
+    """Entry point of this format's reader of typed prompts as
+    ``module:callable`` taking ``(path, session id)``: where a wrap takes the
+    prompts of a session without hooks. Empty while none exists; the agent
+    then supplies them. Resolve via :meth:`load_prompt_reader`."""
+
     binds_workers: bool = False
     """The harness's prompt hook carries the session's transcript path, so a
     dispatched worker's prompt naming a task id binds that transcript to the
@@ -544,6 +550,10 @@ class HarnessProfile:
         """Resolve :attr:`digest_reader`, or None when no reader exists."""
         return self._load_entry(self.digest_reader)
 
+    def load_prompt_reader(self) -> Callable | None:
+        """Resolve :attr:`prompt_reader`, or None when no reader exists."""
+        return self._load_entry(self.prompt_reader)
+
     def load_transcript_importer(self) -> Callable | None:
         """Resolve :attr:`transcript_importer`, or None when none exists."""
         return self._load_entry(self.transcript_importer)
@@ -663,6 +673,7 @@ def claude_code(home: Path | None = None) -> HarnessProfile:
         transcript_parser="thinkweave.onboarding.claude_code_seed:parse_session",
         transcript_importer="thinkweave.onboarding.claude_code_seed:import_claude_code",
         digest_reader="thinkweave.operations.tasks:claude_code_digest",
+        prompt_reader="thinkweave.operations.transcript_prompts:claude_code_prompts",
         binds_workers=True,
         session_id_scheme="uuid4",
         session_id_envs=("CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID"),
@@ -821,6 +832,7 @@ def codex(home: Path | None = None) -> HarnessProfile:
         transcript_parser="thinkweave.acquisition.importers.codex:parse_rollout",
         transcript_importer="thinkweave.acquisition.importers.codex:import_codex",
         digest_reader="thinkweave.operations.tasks:codex_digest",
+        prompt_reader="thinkweave.operations.transcript_prompts:codex_prompts",
         binds_workers=True,
         session_id_scheme="uuid7",
         # Both names ship in the codex-cli 0.160.0 binary. Hooks never read
@@ -1011,6 +1023,7 @@ def pi(home: Path | None = None) -> HarnessProfile:
         transcript_parser="thinkweave.acquisition.importers.pi:parse_session",
         transcript_importer="thinkweave.acquisition.importers.pi:import_pi",
         digest_reader="thinkweave.operations.tasks:pi_digest",
+        prompt_reader="thinkweave.operations.transcript_prompts:pi_prompts",
         # The shim's prompt envelope carries sessionManager.getSessionFile()
         # (probed live on 0.84.4, 2026-10-04: set at before_agent_start, the
         # file itself appears with the first reply).
@@ -1226,6 +1239,7 @@ def opencode(home: Path | None = None) -> HarnessProfile:
         transcript_parser="thinkweave.acquisition.importers.opencode:parse_session",
         transcript_importer="thinkweave.acquisition.importers.opencode:import_opencode",
         digest_reader="thinkweave.operations.tasks:opencode_digest",
+        prompt_reader="thinkweave.operations.transcript_prompts:opencode_prompts",
         # The shim's prompt envelope addresses the session inside the store
         # as `<data>/opencode.db#<session id>` — there is no per-session file.
         binds_workers=True,

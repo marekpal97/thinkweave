@@ -26,6 +26,7 @@ profile is what runs; fix whichever is wrong.
 | dispatch | `claude -p <prompt>` | `codex exec <prompt>` | `pi -p <prompt>` | `opencode run <prompt>` |
 | transcripts | `~/.claude/projects/*/*.jsonl` (jsonl-flat) | `~/.codex/sessions/*/*/*/rollout-*.jsonl` (jsonl-rollout) | `~/.pi/agent/sessions/*/*.jsonl` (jsonl-tree) | `~/.local/share/opencode/opencode.db` (sqlite-records) |
 | task digest reader | `thinkweave.operations.tasks:claude_code_digest` | `thinkweave.operations.tasks:codex_digest` | `thinkweave.operations.tasks:pi_digest` | `thinkweave.operations.tasks:opencode_digest` |
+| typed prompt reader | `thinkweave.operations.transcript_prompts:claude_code_prompts` | `thinkweave.operations.transcript_prompts:codex_prompts` | `thinkweave.operations.transcript_prompts:pi_prompts` | `thinkweave.operations.transcript_prompts:opencode_prompts` |
 | task worker binding | yes | yes | yes | yes |
 | session ids | `uuid4` | `uuid7` | `uuid (session-header id)` | `ses_<12-hex><14-base62> (ULID-style sortable)` |
 | MCP config | `~/.claude.json` · key `mcpServers` | `~/.codex/config.toml` · key `mcp_servers` | `~/.pi/agent/mcp.json` · key `mcpServers` | `~/.config/opencode/opencode.json` · key `mcp` |

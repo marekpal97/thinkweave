@@ -105,6 +105,10 @@ def render_matrix() -> str:
             "task digest reader",
             lambda p: f"`{p.digest_reader}`" if p.digest_reader else "— (degraded)",
         ),
+        row(
+            "typed prompt reader",
+            lambda p: f"`{p.prompt_reader}`" if p.prompt_reader else "— (the agent supplies them)",
+        ),
         row("task worker binding", lambda p: _yes(p.binds_workers)),
         row("session ids", lambda p: f"`{p.session_id_scheme}`"),
         row(

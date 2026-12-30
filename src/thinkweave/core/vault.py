@@ -259,8 +259,9 @@ def indexed_session_path(cfg: Config, session_id: str) -> Path | None:
     )
 
 
-def indexed_session_folders(cfg: Config) -> dict[str, Path]:
-    """The folder of every indexed session note, by its ``source_session``.
+def indexed_session_folders(cfg: Config, thread: str = "") -> dict[str, Path]:
+    """The folder of every indexed session note, by its ``source_session``; with
+    ``thread``, of those that ``weave start`` opened in that harness session.
     Read-only like :func:`_index_probe`; empty when the index does not answer."""
     import sqlite3
 
@@ -271,7 +272,9 @@ def indexed_session_folders(cfg: Config) -> dict[str, Path]:
         try:
             rows = db.execute(
                 "SELECT json_extract(frontmatter, '$.source_session'), path "
-                "FROM notes WHERE type = 'session'"
+                "FROM notes WHERE type = 'session' "
+                "AND (? = '' OR json_extract(frontmatter, '$.harness_session') = ?)",
+                (thread, thread),
             ).fetchall()
         finally:
             db.close()
