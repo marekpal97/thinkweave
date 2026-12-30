@@ -228,6 +228,13 @@ def test_the_prompts_of_a_hook_session_stay_as_the_hook_wrote_them(laptop, tmp_p
     assert "source_session" not in source.read_text(encoding="utf-8")
 
 
+def test_a_source_is_saved_when_the_session_is_not_clear(laptop):
+    for _ in range(2):
+        laptop.weave("start", "--harness", "some-product")
+    out = add_source(laptop)
+    assert "Created source" in out and "2 sessions are open here" in out
+
+
 # --- Extracting through the command ---
 
 

@@ -266,8 +266,8 @@ def current_session(cfg: Config, named: str = "") -> Session | None:
 
     In this order: ``named``, ``$THINKWEAVE_SESSION``, the running harness's own
     session, and the sessions ``weave start`` opened on this machine that are
-    still in use. Raises
-    :class:`SessionError` when the name is unknown or several sessions fit.
+    still in use. Raises :class:`SessionError` when the name is unknown or
+    several sessions fit.
     """
     started = _started(cfg)
     if named := named or os.environ.get(SESSION_ENV, ""):

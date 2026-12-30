@@ -453,7 +453,7 @@ def _final_sync(cfg: Config, result: WrapFinalizeResult) -> None:
     if not done.remote:
         result.sync = f"{done.committed} file(s) committed; the vault has no remote"
     else:
-        result.sync = f"{done.committed} file(s) committed, {len(done.pulled)} pulled, pushed"
+        result.sync = f"{done.committed} file(s) committed, {len(done.pulled)} pulled, level with the remote"
     result.warnings.extend(twice)
 
 
@@ -666,6 +666,7 @@ def _record_prompts(
     held = [(str(e.get("ts")), e.get("text"), e["origin"])
             for e in ledger.events if e.get("type") == "prompt"]
     harness, thread = str(fm.get("harness") or ""), str(fm.get("harness_session") or "")
+
     def new_origin(text: str, origin: str) -> str:
         return "coordinator" if request.strip() == text.strip() else origin
 
@@ -714,8 +715,12 @@ def _of_this_session(cfg: Config, typed: list, ledger, thread: str) -> list:
     def prompts(events: list[dict]) -> list[dict]:
         return [e for e in events if e.get("type") == "prompt"]
 
+    def when(ts: object) -> datetime:
+        found = parse_ts(str(ts))
+        return found if found.tzinfo else found.replace(tzinfo=timezone.utc)
+
     def began(events: list[dict]) -> datetime:
-        return next(parse_ts(str(e.get("ts"))) for e in events if e.get("type") == "startup")
+        return next((when(e.get("ts")) for e in events if e.get("type") == "startup"), when(""))
 
     if not typed:
         return []
@@ -729,7 +734,7 @@ def _of_this_session(cfg: Config, typed: list, ledger, thread: str) -> list:
     if later and prompts(ledger.events):
         return []  # wrapped before; what came since belongs to the later one
     floor = max(
-        (parse_ts(str(e.get("ts"))) for events in others if began(events) < mine
+        (when(e.get("ts")) for events in others if began(events) < mine
          for e in prompts(events) if e.get("origin") != "agent"),
         default=None,
     )
@@ -737,8 +742,8 @@ def _of_this_session(cfg: Config, typed: list, ledger, thread: str) -> list:
     return [
         p for p in typed
         if p.ts not in taken
-        and (floor is None or parse_ts(p.ts) > floor)
-        and (not later or parse_ts(p.ts) < min(later))
+        and (floor is None or when(p.ts) > floor)
+        and (not later or when(p.ts) < min(later))
     ]
 
 

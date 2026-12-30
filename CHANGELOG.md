@@ -39,7 +39,7 @@ Notable changes to ThinkWeave. Versioning is SemVer on a 0.x contract: the
 - A prompt that sits in the live buffer and in the session folder is listed once.
 - A folder inside a vault in git no longer gives its notes the vault's name as
   project.
-- An installed weave can collect the round manifest and install its hooks.
+- An installed weave can collect the round manifest.
 - A prompt that holds a Unicode line separator is no longer lost from the ledger.
 - The round manifest names the commit of a weave installed from git.
 - `weave config set-vault` keeps the other keys in the user-scope file.

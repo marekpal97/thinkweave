@@ -47,9 +47,9 @@ def _started_session(cfg: Config, args: argparse.Namespace) -> str:
     try:
         session = sessions.current_session(cfg, args.session)
     except sessions.SessionError as exc:
-        if args.session:
-            return ""  # the name of a folder to place the note in
-        fail(str(exc))
+        if not args.session:  # else it names the folder to place the note in
+            print(f"warning: the source does not name its session: {exc}", file=sys.stderr)
+        return ""
     return sessions.started_note_id(cfg, session.key) if session else ""
 
 
