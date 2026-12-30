@@ -21,10 +21,7 @@ from thinkweave.core._utils import as_list
 from thinkweave.core.buffer import verdicts_log_path
 from thinkweave.core.config import Config, load_config
 from thinkweave.core.schemas import LINKABLE_EDGE_TYPES
-from thinkweave.synthesis.landing import (
-    LANDING_FILENAMES,
-    landing_filename_set,
-)
+from thinkweave.synthesis.landing import landing_filename_set
 from thinkweave.core.vault import (
     VaultManager,
     content_hash,
@@ -568,17 +565,8 @@ class Indexer:
         landing_skip = landing_filename_set(self.config.vault_root)
 
         for md_file in md_files:
-            # Skip landing documents (materialized views, not source material)
-            if md_file.name in landing_skip:
-                continue
-            # Skip source companion files (raw.md, snapshot.md, etc.) — these
-            # are archival artifacts of source notes, not standalone notes.
-            if md_file.name in SOURCE_COMPANION_FILENAMES:
-                continue
             rel_path = self._rel_path(md_file)
-            # Skip the reports/ tree — cron dream/discover summaries are
-            # materialized narrative (like landing docs), not source material.
-            if rel_path.startswith("reports/"):
+            if not self._is_note(rel_path, landing_skip):
                 continue
             indexed_paths.add(rel_path)
 
@@ -666,6 +654,10 @@ class Indexer:
     def index_paths(self, paths: Iterable[Path]) -> dict:
         """Index a targeted set of paths, skipping the vault-wide rglob.
 
+        A path that is a ledger file projects that ledger, also when the
+        session.md beside it did not change: a sync brings in one without the
+        other. Any other file that is not a note is ignored.
+
         For callers that already know which files changed (e.g.
         ``operations/wrap.py`` knows the session_dir, hook handlers know the
         single touched file). Skips the rglob entirely; only the supplied
@@ -682,6 +674,10 @@ class Indexer:
         """
         stats = {"indexed": 0, "skipped": 0, "removed": 0, "edges": 0}
         changed_ids: set[str] = set()
+        landing_skip = landing_filename_set(self.config.vault_root)
+        ledger_sessions: list[str] = []
+        verdicts_log = verdicts_log_path(self.config.vault_root)
+        verdicts_changed = hubs_changed = False
 
         # Pre-fetch existing hash + mtime for just the candidate paths.
         # Falling back to a per-path SELECT keeps this O(len(paths)).
@@ -699,10 +695,15 @@ class Indexer:
                 # Path is outside the vault — skip silently.
                 continue
 
-            if p.name in LANDING_FILENAMES:
+            if p.name in ("events.jsonl", "retrieval_log.jsonl"):
+                ledger_sessions.append(self._rel_path(p.with_name("session.md")))
                 continue
-            if p.name in SOURCE_COMPANION_FILENAMES:
+            if p == verdicts_log:
+                verdicts_changed = True
                 continue
+            if not self._is_note(rel, landing_skip):
+                continue
+            hubs_changed |= rel.startswith(("concepts/topics/", "themes/"))
 
             row = self.db.execute(
                 "SELECT content_hash, file_mtime FROM notes WHERE path = ?",
@@ -745,10 +746,23 @@ class Indexer:
             changed_ids.add(self._index_file(p, text, file_hash, rel))
             stats["indexed"] += 1
 
+        if hubs_changed:
+            # A hub may cite a note that was indexed after it.
+            self._resync_hub_logs()
         if stats["indexed"] > 0 or stats["removed"] > 0:
             if changed_ids:
                 stats["edges"] = self._rebuild_edges_incremental(changed_ids)
             self._rebuild_fts()
+
+        session_ids = changed_ids | {
+            row["id"]
+            for path in ledger_sessions
+            for row in self.db.execute("SELECT id FROM notes WHERE path = ?", (path,))
+        }
+        self._rebuild_context_served(only_ids=session_ids)
+        self._rebuild_prompts(only_ids=session_ids)
+        if verdicts_changed:
+            self.project_vault_verdicts()
 
         self.db.commit()
         return stats
@@ -796,6 +810,19 @@ class Indexer:
             log.exception("context_served projection failed for %s", rel_path)
         self._rebuild_fts()
         self.db.commit()
+
+    def _is_note(self, rel_path: str, landing_skip: set[str]) -> bool:
+        """Whether a vault file is a note. Landing documents and ``reports/``
+        (dream and discover summaries) are materialized views, and a source's
+        companion files are archival artifacts of its note."""
+        path = Path(rel_path)
+        return (
+            path.suffix == ".md"
+            and path.name not in landing_skip
+            and path.name not in SOURCE_COMPANION_FILENAMES
+            and path.parts[0] != "reports"
+            and self.vault.holds_notes(path)
+        )
 
     def _rel_path(self, path: Path) -> str:
         """Vault-relative path in canonical stored form (forward slashes).
@@ -1509,21 +1536,7 @@ class Indexer:
         stat-and-read per session folder. Most session folders won't have a
         retrieval log yet — pre-RLVR sessions skip silently. Idempotent.
         """
-        if only_ids is not None and not only_ids:
-            return
-        if only_ids:
-            chunk = list(only_ids)
-            placeholders = ",".join("?" * len(chunk))
-            rows = self.db.execute(
-                f"SELECT id, path FROM notes "
-                f"WHERE type = 'session' AND id IN ({placeholders})",
-                chunk,
-            ).fetchall()
-        else:
-            rows = self.db.execute(
-                "SELECT id, path FROM notes WHERE type = 'session'"
-            ).fetchall()
-        for row in rows:
+        for row in self._session_rows(only_ids):
             sess_id = row["id"]
             rel_path = row["path"]
             sess_path = self.vault.root / rel_path
@@ -1534,6 +1547,20 @@ class Indexer:
                 self._project_session_retrieval_log(sess_id, log_path)
             except Exception:
                 log.exception("context_served projection failed for %s", sess_id)
+
+    def _session_rows(self, only_ids: set[str] | None) -> list[sqlite3.Row]:
+        """The indexed session notes: all of them for ``None``, else those in
+        ``only_ids``, asked for in blocks under SQLite's variable limit."""
+        sql = "SELECT id, path, project FROM notes WHERE type = 'session'"
+        if only_ids is None:
+            return self.db.execute(sql).fetchall()
+        ids = list(only_ids)
+        rows: list[sqlite3.Row] = []
+        for i in range(0, len(ids), 500):
+            block = ids[i:i + 500]
+            marks = ",".join("?" * len(block))
+            rows += self.db.execute(f"{sql} AND id IN ({marks})", block)
+        return rows
 
     def _project_session_retrieval_log(
         self, session_id: str, log_path: Path
@@ -1698,20 +1725,7 @@ class Indexer:
         intentionally out of scope (they belong to unfinished sessions —
         the JSONL-walking consumers handle those).
         """
-        if only_ids is not None and not only_ids:
-            return
-        if only_ids:
-            chunk = list(only_ids)
-            placeholders = ",".join("?" * len(chunk))
-            rows = self.db.execute(
-                f"SELECT id, path, project FROM notes "
-                f"WHERE type = 'session' AND id IN ({placeholders})",
-                chunk,
-            ).fetchall()
-        else:
-            rows = self.db.execute(
-                "SELECT id, path, project FROM notes WHERE type = 'session'"
-            ).fetchall()
+        rows = self._session_rows(only_ids)
         if not rows:
             return
         vocabulary = self._probe_vocabulary()

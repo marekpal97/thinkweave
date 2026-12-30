@@ -1216,19 +1216,16 @@ class VaultManager:
         """Get all markdown files in the vault (excluding templates, .obsidian, .archive, _archive)."""
         results = []
         for md_file in self.root.rglob("*.md"):
-            rel = md_file.relative_to(self.root)
-            parts = rel.parts
-            if (
-                "templates" in parts
-                or ".obsidian" in parts
-                or ".weave" in parts
-                or ".archive" in parts
-                # _archive: archival convention for merged/demoted hubs
-                # (synthesis.concepts.HUB_ARCHIVE_DIRNAME — topics/_archive/).
-                # Indexing them would stem-collide with live hubs in
-                # hub_log_entries and surface tombstones as essence candidates.
-                or "_archive" in parts
-            ):
-                continue
-            results.append(md_file)
+            if self.holds_notes(md_file.relative_to(self.root)):
+                results.append(md_file)
         return results
+
+    @staticmethod
+    def holds_notes(rel: Path) -> bool:
+        """Whether the folders of this vault-relative path can hold notes."""
+        # _archive: archival convention for merged/demoted hubs
+        # (synthesis.concepts.HUB_ARCHIVE_DIRNAME — topics/_archive/).
+        # Indexing them would stem-collide with live hubs in
+        # hub_log_entries and surface tombstones as essence candidates.
+        skipped = {"templates", ".obsidian", ".weave", ".archive", "_archive"}
+        return skipped.isdisjoint(rel.parts)
