@@ -51,13 +51,17 @@ def query_similar(
     *,
     note_type: str | list[str] = "",
     project: str = "",
+    since: str = "",
+    until: str = "",
     limit: int = 10,
 ):
     from thinkweave.retrieval.search import Search
 
     s = Search(config=cfg)
     try:
-        return s.similar(query, project=project, note_type=note_type, limit=limit)
+        return s.similar(
+            query, project=project, note_type=note_type, since=since, until=until, limit=limit
+        )
     finally:
         s.close()
 
@@ -68,13 +72,17 @@ def query_hybrid(
     *,
     note_type: str | list[str] = "",
     project: str = "",
+    since: str = "",
+    until: str = "",
     limit: int = 10,
 ):
     from thinkweave.retrieval.search import Search
 
     s = Search(config=cfg)
     try:
-        return s.hybrid_search(query, project=project, note_type=note_type, limit=limit)
+        return s.hybrid_search(
+            query, project=project, note_type=note_type, since=since, until=until, limit=limit
+        )
     finally:
         s.close()
 
@@ -212,6 +220,9 @@ def query_prompts(
     2. Active ``.weave/buffer/<session_uuid>.jsonl`` files whose owning
        Claude Code session maps to a session note in this project.
 
+    A prompt that sits in both counts once: a sync copies a live buffer into
+    its session folder and keeps the buffer.
+
     Args:
         cfg: vault config (drives roots).
         project: project to scope to. Required.
@@ -226,12 +237,12 @@ def query_prompts(
         consumes this to prioritise gap-analysis on what the user has
         actually been asking.
     """
-    from thinkweave.core.events import extract_prompts
+    from thinkweave.core.events import Prompt, extract_prompts
 
     if not project:
         return []
 
-    out = []
+    out: list[Prompt] = []
 
     sessions_root = cfg.vault_root / "projects" / project / "sessions"
     if sessions_root.exists():
@@ -265,7 +276,13 @@ def query_prompts(
                     prompt.project = project
                 out.append(prompt)
 
-    out.sort(key=lambda p: p.ts, reverse=True)
+    once: dict[tuple, Prompt] = {}
+    for prompt in out:
+        key = (prompt.session_id, prompt.ts, prompt.text)
+        # The probe label may have reached only one of the two files.
+        if key not in once or prompt.classification:
+            once[key] = prompt
+    out = sorted(once.values(), key=lambda p: p.ts, reverse=True)
     if limit and limit > 0:
         out = out[:limit]
     return [_serialize_prompt(p) for p in out]

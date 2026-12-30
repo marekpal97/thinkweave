@@ -1005,6 +1005,8 @@ class Search:
         *,
         project: str = "",
         note_type: str | list[str] = "",
+        since: str = "",
+        until: str = "",
         limit: int = 10,
     ) -> list[SearchResult]:
         """Semantic search via cached embeddings.
@@ -1031,7 +1033,8 @@ class Search:
         es = EmbeddingSearch(config=self.config)
         try:
             hits = es.search(
-                query, limit=limit, project=project, note_type=note_type
+                query, limit=limit, project=project, note_type=note_type,
+                since=since, until=until,
             )
         except EmbeddingCertificateError as exc:
             raise SemanticSearchUnavailable(str(exc)) from exc
@@ -1080,6 +1083,8 @@ class Search:
         *,
         project: str = "",
         note_type: str | list[str] = "",
+        since: str = "",
+        until: str = "",
         limit: int = 10,
         rrf_k: int | None = None,
     ) -> list[SearchResult]:
@@ -1096,12 +1101,12 @@ class Search:
         if rrf_k is None:
             rrf_k = int(getattr(self.config, "retrieval_rrf_k", 60) or 60)
         # Run both retrievers independently
-        fts_results = self.search(
-            query, project=project, note_type=note_type, limit=max(limit * 2, 20)
-        )
-        sem_results = self.similar(
-            query, project=project, note_type=note_type, limit=max(limit * 2, 20)
-        )
+        filters = {
+            "project": project, "note_type": note_type, "since": since, "until": until,
+            "limit": max(limit * 2, 20),
+        }
+        fts_results = self.search(query, **filters)
+        sem_results = self.similar(query, **filters)
 
         # Edge cases — one retriever empty
         if not sem_results:
