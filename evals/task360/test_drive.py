@@ -16,6 +16,14 @@ def _keys(screen: str) -> str:
     ).stdout.strip()
 
 
+def test_a_dialog_about_hooks_is_left_to_the_user():
+    script = f'''source "{DRIVE}"; _name() {{ echo a; }}; herdr() {{ echo "pressed $*"; }}
+        screen() {{ printf 'Hooks need review\\n› 1. Review hooks\\n  2. Trust all and continue\\n'; }}
+        _answer_trust S0'''
+    done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
+    assert (done.returncode, done.stdout) == (1, "")
+
+
 def test_cursor_on_yes_confirms():
     assert _keys("Do you trust this folder?\n❯ 1. Yes, proceed\n  2. No, exit\n") == "enter"
 

@@ -33,6 +33,9 @@ Notable changes to ThinkWeave. Versioning is SemVer on a 0.x contract: the
 - `weave add --frontmatter-json` takes lists and texts with commas as they are.
 - `weave sync` names a source that two machines saved.
 - `weave search` takes `--since` and `--until`, in every mode.
+- `evals/portable/check.sh` runs an empty container and this machine on one
+  throwaway vault at the same time, then a session in each local harness, and
+  checks that nothing is lost.
 - The user-scope `config.toml` accepts `weave_dir`, which wins over the
   vault's own key.
 
