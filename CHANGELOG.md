@@ -18,6 +18,18 @@ Notable changes to ThinkWeave. Versioning is SemVer on a 0.x contract: the
   repo's `thinkweave/weave-version` names another commit of weave.
 - `weave search`, `show`, `context` and `graph` log what they served to the
   open session, also when hooks opened it. `--session` names another one.
+- An agent without hooks and without MCP can wrap: `weave extract` writes a
+  session's notes, and `weave wrap-finalize` adds the user's prompts word for
+  word, from the harness's transcript or from `--prompts`. Each such prompt
+  names its `origin`. The `wrap` skill ships with the installed package;
+  `weave skill show wrap --full` prints it.
+- `weave wrap-finalize` ends with a sync when the vault is in git. A failed
+  sync does not fail the wrap.
+- `weave reject` marks a note as rejected by the owner, with the reason. The
+  note stays, and saving the same source again shows the reason. A prompt
+  verdict can name the note it is about.
+- `weave add --frontmatter-json` takes lists and texts with commas as they are.
+- `weave sync` names a source that two machines saved.
 - `weave search` takes `--since` and `--until`, in every mode.
 - The user-scope `config.toml` accepts `weave_dir`, which wins over the
   vault's own key.
@@ -25,6 +37,10 @@ Notable changes to ThinkWeave. Versioning is SemVer on a 0.x contract: the
 ### Fixed
 
 - A prompt that sits in the live buffer and in the session folder is listed once.
+- A folder inside a vault in git no longer gives its notes the vault's name as
+  project.
+- An installed weave can collect the round manifest and install its hooks.
+- A prompt that holds a Unicode line separator is no longer lost from the ledger.
 - The round manifest names the commit of a weave installed from git.
 - `weave config set-vault` keeps the other keys in the user-scope file.
 

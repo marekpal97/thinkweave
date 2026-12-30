@@ -36,6 +36,8 @@ id=$(weave session-id)   # prints the running harness's session id; empty + exit
 
 **`id` is non-empty** → pass that raw id as `session_id` at step 3 and you land on *this* session's hook-created note by construction. Read it if you want its material (`commits`, `files_touched`, sometimes `## Candidate Insights`): `weave show "$id"` resolves the same way. If it is `processed: true` + `auto_extracted: true` you are in catch-up mode by definition; pass `force=true` at step 3.
 
+**You opened the session with `weave start`** → its id is the one that `weave start` printed after `Session:`. Use that one, not `weave session-id`, and follow [Without hooks or MCP](#without-hooks-or-mcp) where it differs from the steps below.
+
 Never search for the session note by recency when you have an id. Several sessions share one checkout and one vault; "most recent session in this project" returns whichever concurrent session wrote last, and a `force=true` extract onto it overwrites another session's note.
 
 **`id` is empty** (`weave session-id` exited non-zero — a genuinely headless run, or a harness that exports no session-id variable) — only then fall back to recency, WITH the #209 identity guard. Never mint a fresh slug for a live session that already has a hook-created note; minting is for the genuine no-note case alone.
@@ -46,6 +48,20 @@ weave search --type session --project <project> --limit 1
 - **No session note** → mint an ID (`<slug>-<date>`) and proceed.
 
 Optionally add a `## Summary` section to an existing session note (2–3 sentences) by editing the markdown directly. Skip for tiny non-code conversations — `weave_extract` will set the summary from its `summary=` argument.
+
+### Without hooks or MCP
+
+A product that runs no hooks and offers no `weave_*` tools wraps through the `weave` command alone. The steps and the content rules stay the same. Four things differ.
+
+1. **Vocabulary.** `weave concepts list --min-count 5` replaces `weave_concepts`.
+2. **Extraction.** Write the arguments of `weave_extract` to a temporary JSON file (`summary`, `insights`, `decisions`). Run `weave extract <file> --session <id>`. It writes the same notes and prints the same `▶ To finalize:` line. Add `--force` only to write a wrapped session again; it replaces that session's notes.
+3. **Prompts.** No hook stored what the user said, so `wrap-finalize` reads it from the harness's transcript on this machine. Where there is none, it fails and asks for `--prompts <file>`. Then write this file and run it again:
+   ```json
+   {"request": "<the task another agent handed over to you, if one did>",
+    "prompts": ["<each user message, in order>"]}
+   ```
+   Copy each message **word for word**, whole, with its typing errors. Do not summarise, translate or merge. Leave out tool output and what the product itself inserted. If you no longer hold a message in full, say so to the user; never fill the gap. Give `request` also when a transcript exists: it marks that prompt as the coordinator's.
+4. **Sync.** In a vault that is in git, `wrap-finalize` ends with a sync. If it reports `NOT synced`, the wrap itself is complete. Run `weave sync` once the cause is gone, and tell the user if you cannot.
 
 ## 2. Gather your source material
 
@@ -124,6 +140,7 @@ Does in one process, zero model turns:
   listed under `warnings` (never an error), together with the notes served to
   this session spelled out as ready-made `[[path|id]]` links — see §C3
 - regenerate DECISIONS.md + BACKLOG.md
+- in a vault that is in git: commit and sync, as the last step
 - concept-drift advisory (read-only — proposes nothing, just reports)
 
 For any decision that carried a `predicted_outcome:` this wrap, `wrap-finalize` initializes `prediction_match: pending` (the pending initializer) — it does NOT evaluate the prediction itself. The `/judge-prediction` skill is the prediction judge; it runs live the next time a successor decision supersedes this one (via `/wrap`'s composer) or via the cron drain (`claude -p "/judge-prediction --drain"`). If the manifestation pointer is *immediately* checkable from this session (e.g. the prediction said "after this commit, file X has property Y" and that's verifiable right now), you MAY tail-call `/judge-prediction --decision <new-id>` after `wrap-finalize`, but you are not required to — pending is a fine default.
@@ -204,6 +221,8 @@ Downstream consumers trust these labels (RLVR export for feedback; probe pressur
 - probe: *what the question actually sought*, restated self-contained — "how drift-v2 cosine gating decides merges", not "asked a question about drift".
 
 If you cannot name the referent from session context — generic courtesy ("thanks!", "sounds good" as conversation lubricant), a reaction whose antecedent is ambiguous, enthusiasm about nothing in particular — **emit no verdict for that prompt**. An ungrounded label is noise downstream: a reward event nobody can attribute, a probe nobody can research. Grounded-or-dropped, never padded.
+
+**A verdict about one note carries its id**: add `"note": "<id>"`. If the user rejects a note that is already saved, also run `weave reject <id> --reason "<the user's words>"` when it happens. The note stays, and whoever saves the same source again sees the reason.
 
 - Machine-generated prompt text never gets a verdict: `<task-notification>`, `<agent-message>`, `<system-reminder>`, pasted logs/output, slash-command boilerplate.
 - Most sessions have zero or few non-neutral prompts. That's the expected output, not a failure.
