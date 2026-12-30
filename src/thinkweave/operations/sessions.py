@@ -212,10 +212,9 @@ def provenance(
     stamp = {"manifest": manifest.collect(cfg, harness_name, model=model, cwd=cwd, hooks=hooks)}
     if vault := vault_git.commit(cfg.vault_root):
         stamp["vault"] = vault
-    common = {"ts": ts, "session_id": key}
     sha = head_sha(cwd)
-    base = [{**common, "type": "base", "hash": sha}] if sha else []
-    return [*base, {**common, "type": "manifest", **stamp}]
+    base = [{"ts": ts, "type": "base", "session_id": key, "hash": sha}] if sha else []
+    return [*base, {"ts": ts, "type": "manifest", "session_id": key, **stamp}]
 
 
 def record_startup(cfg: Config, session: Session, startup: Startup) -> None:

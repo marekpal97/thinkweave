@@ -14,12 +14,19 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import Machine, read_jsonl, vault_note
-from tests.test_weave_start import hook, key, laptop, note_of  # noqa: F401
+from tests.test_weave_start import hook, key, note_of
 from thinkweave.core.vault import parse_frontmatter, read_session_fm
 from thinkweave.operations.transcript_prompts import typed_prompts
 
 FIXTURES = Path(__file__).parent / "fixtures" / "harness_transcripts"
 SOURCE = {"source_type": "article", "url": "https://example.org/zebras", "authors": ["Doe, J.", "Roe, R."]}
+
+
+@pytest.fixture
+def laptop(laptop: Machine) -> Machine:
+    laptop.env["THINKWEAVE_PROJECT"] = "demo"
+    laptop.weave("index")
+    return laptop
 
 
 def as_file(machine: Machine, name: str, value: object) -> str:
@@ -92,7 +99,7 @@ def test_a_session_without_hooks_keeps_everything(pair):
     assert other.weave("prompts", "--project", "demo").count("go on") == 2
 
 
-def test_a_second_wrap_adds_only_what_is_new(laptop):  # noqa: F811
+def test_a_second_wrap_adds_only_what_is_new(laptop):
     session = key(laptop.weave("start", "--harness", "some-product"))
     extract(laptop, session)
     wrap(laptop, session, prompts=["one", "one"])
@@ -103,7 +110,7 @@ def test_a_second_wrap_adds_only_what_is_new(laptop):  # noqa: F811
     )
 
 
-def test_a_wrap_that_knows_no_prompts_says_so(laptop):  # noqa: F811
+def test_a_wrap_that_knows_no_prompts_says_so(laptop):
     session = key(laptop.weave("start", "--harness", "some-product"))
     extract(laptop, session)
     [error] = wrap(laptop, session, fails=True)["errors"]
@@ -124,7 +131,7 @@ def at(minutes: int) -> str:
 
 
 @pytest.fixture
-def transcript(laptop):  # noqa: F811
+def transcript(laptop):
     """Adds rows to the Claude Code transcript of the thread that this machine is in."""
     laptop.env["CLAUDE_CODE_SESSION_ID"] = "thread-1"
     path = Path(laptop.env["HOME"]) / ".claude/projects/-work/thread-1.jsonl"
@@ -137,7 +144,7 @@ def transcript(laptop):  # noqa: F811
     return add
 
 
-def test_the_transcript_gives_what_the_user_typed(laptop, transcript):  # noqa: F811
+def test_the_transcript_gives_what_the_user_typed(laptop, transcript):
     human = {"origin": {"kind": "human"}}
     queued = {"type": "queued_command", "prompt": "and the quaggas", **human}
     odd = "  as is \N{LINE SEPARATOR} "
@@ -168,7 +175,7 @@ def test_the_transcript_gives_what_the_user_typed(laptop, transcript):  # noqa: 
     assert "prompts_recorded" not in wrap(laptop, session)
 
 
-def test_each_session_of_a_thread_gets_its_own_prompts(laptop, transcript):  # noqa: F811
+def test_each_session_of_a_thread_gets_its_own_prompts(laptop, transcript):
     transcript(user(at(-9), "first"))
     one = key(laptop.weave("start"))
     extract(laptop, one)
@@ -208,7 +215,7 @@ def test_every_harness_transcript_is_found_and_read(
 # --- A session that hooks record ---
 
 
-def test_the_prompts_of_a_hook_session_stay_as_the_hook_wrote_them(laptop, tmp_path):  # noqa: F811
+def test_the_prompts_of_a_hook_session_stay_as_the_hook_wrote_them(laptop, tmp_path):
     laptop.env["CLAUDE_CODE_SESSION_ID"] = "hooked"
     hook(laptop, "user_prompt_submit", session_id="hooked", prompt="Count zebras", cwd=str(tmp_path))
     add_source(laptop)
@@ -224,7 +231,7 @@ def test_the_prompts_of_a_hook_session_stay_as_the_hook_wrote_them(laptop, tmp_p
 # --- Extracting through the command ---
 
 
-def test_an_extract_that_writes_nothing_fails(laptop):  # noqa: F811
+def test_an_extract_that_writes_nothing_fails(laptop):
     session = key(laptop.weave("start", "--harness", "some-product"))
     assert "unknown key(s) insight;" in extract(laptop, session, insight=[], fails=True)
     extract(laptop, session)
@@ -236,7 +243,7 @@ def test_an_extract_that_writes_nothing_fails(laptop):  # noqa: F811
 # --- A rejected note ---
 
 
-def test_a_rejected_source_stays_with_the_reason(laptop):  # noqa: F811
+def test_a_rejected_source_stays_with_the_reason(laptop):
     first = laptop.env["THINKWEAVE_SESSION"] = key(laptop.weave("start", "--harness", "some-product"))
     saved = add_source(laptop).split("[")[1].split("]")[0]
     extract(laptop, first)
@@ -309,7 +316,7 @@ def test_a_wrap_leaves_the_open_sessions_of_other_machines(pair):
     assert [p.exists() for p in (theirs, ours, served)] == [True, False, True]
 
 
-def test_a_wrap_leaves_the_session_that_is_open_beside_it(laptop):  # noqa: F811
+def test_a_wrap_leaves_the_session_that_is_open_beside_it(laptop):
     left = stub(laptop, "0000000a")
     beside, mine = (key(laptop.weave("start", "--harness", "some-product")) for _ in range(2))
     note = note_of(laptop, beside)
