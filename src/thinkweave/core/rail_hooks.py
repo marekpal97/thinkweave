@@ -26,6 +26,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from thinkweave.core._utils import shipped_path
 from thinkweave.core.harness import CANONICAL_EVENTS, HarnessProfile
 from thinkweave.core.plugin_route import plugin_namespace
 
@@ -80,18 +81,12 @@ DEFAULT = Registration()
 
 
 def canonical_hooks_path() -> Path:
-    """Locate the canonical ``hooks/hooks.json`` shipped at the repo root.
-
-    Walks up from this module's file — the package is installed editable
-    into the repo venv by ``uv run --project`` on every supported route
-    (there is no PyPI wheel), so the repo layout is always present. Fails
+    """Locate the canonical ``hooks/hooks.json`` (:func:`shipped_path`). Fails
     loud otherwise: an installer that cannot see its source of truth must
     not fall back to a guess.
     """
-    for parent in Path(__file__).resolve().parents:
-        candidate = parent / "hooks" / "hooks.json"
-        if candidate.is_file():
-            return candidate
+    if found := shipped_path("hooks/hooks.json"):
+        return found
     raise FileNotFoundError(
         "hooks/hooks.json not found above "
         f"{Path(__file__).resolve()} — `weave hooks install` derives the "

@@ -1,9 +1,8 @@
 """``weave skill`` — list and inspect skill files in ``commands/``.
 
 Walks ``commands/*.md`` (skipping leading-underscore files), parses YAML
-frontmatter, and prints a table or per-skill detail. The package's own
-``commands/`` directory ships at the repo root; the ``_commands_dir``
-helper resolves it relative to this file.
+frontmatter, and prints a table or per-skill detail. An installed copy holds
+only the skills that an agent without the plugin needs.
 """
 
 from __future__ import annotations
@@ -11,6 +10,8 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
+
+from thinkweave.core._utils import shipped_path
 
 
 def cmd_skill(args: argparse.Namespace) -> None:
@@ -36,6 +37,9 @@ def cmd_skill(args: argparse.Namespace) -> None:
         if skill is None:
             print(f"No skill found at commands/{args.name}.md")
             sys.exit(1)
+        if args.full:
+            print(skill["path"].read_text(encoding="utf-8"))
+            return
         fm = skill["fm"]
         print(f"# /{skill['name']}")
         for key in ("source_type", "capabilities", "tools", "description"):
@@ -60,12 +64,8 @@ def cmd_skill(args: argparse.Namespace) -> None:
 
 
 def _commands_dir() -> Path:
-    """Return the commands/ directory shipped with the package.
-
-    This file lives at ``src/thinkweave/surfaces/cli/skill.py``;
-    ``commands/`` is at the repo root, four levels up.
-    """
-    return Path(__file__).resolve().parents[4] / "commands"
+    """The commands/ directory that this copy of thinkweave holds."""
+    return shipped_path("commands") or Path("commands")
 
 
 def _load_skill(name: str) -> dict | None:

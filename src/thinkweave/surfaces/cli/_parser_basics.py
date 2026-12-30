@@ -1008,6 +1008,7 @@ def add_admin_subparsers(sub) -> None:
     skill_sub.add_parser("list", help="List all skills with their frontmatter")
     p_skill_show = skill_sub.add_parser("show", help="Show a skill's frontmatter + head")
     p_skill_show.add_argument("name", help="Skill name (without .md)")
+    p_skill_show.add_argument("--full", action="store_true", help="Print the whole text")
 
     p_landing = sub.add_parser("landing", help="Generate landing documents")
     p_landing.add_argument(
