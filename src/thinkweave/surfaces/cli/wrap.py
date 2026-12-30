@@ -17,16 +17,18 @@ import json
 import sys
 from pathlib import Path
 
+from thinkweave.surfaces.cli.json_input import read_json_object
+
 
 def cmd_wrap_finalize(args: argparse.Namespace) -> None:
     # Deliberately resolved at call time: an import-time binding freezes the
     # config before a test (or embedder) can redirect it, and this command
     # writes to the vault that resolution names.
     from thinkweave.core import config as config_module
-    from thinkweave.operations.wrap import finalize_wrap
+    from thinkweave.operations.wrap import finalize_wrap, session_project
 
     cfg = config_module.load_config()
-    project = args.project or cfg.default_project or ""
+    project = args.project or cfg.default_project or session_project(cfg, args.session_id)
     if not project:
         print(
             "error: project required — pass --project or set THINKWEAVE_PROJECT.",
@@ -68,6 +70,18 @@ def cmd_wrap_finalize(args: argparse.Namespace) -> None:
             )
             sys.exit(2)
 
+    prompts: dict | None = None
+    if getattr(args, "prompts", ""):
+        prompts = read_json_object(args.prompts, "--prompts")
+        if (
+            not prompts.keys() <= {"request", "prompts"}
+            or not isinstance(prompts.get("request", ""), str)
+            or not isinstance(prompts.get("prompts", []), list)
+            or not all(isinstance(p, str) for p in prompts.get("prompts", []))
+        ):
+            print('Bad --prompts payload: expected {"request": "...", "prompts": ["...", ...]}')
+            sys.exit(1)
+
     result = finalize_wrap(
         cfg,
         session_id=args.session_id,
@@ -76,6 +90,7 @@ def cmd_wrap_finalize(args: argparse.Namespace) -> None:
         verdicts=verdicts,
         tasks=tasks,
         allow_empty=getattr(args, "allow_empty", False),
+        prompts=prompts,
     )
 
     if args.json:
@@ -83,6 +98,9 @@ def cmd_wrap_finalize(args: argparse.Namespace) -> None:
         sys.exit(1 if result.errors else 0)
 
     print(f"wrap-finalize · session {result.session_id} · project {project}")
+    if result.prompts_recorded:
+        counts = ", ".join(f"{n} from {o}" for o, n in sorted(result.prompts_recorded.items()))
+        print(f"  prompts: {counts}")
     if result.verdicts_written or result.verdicts_skipped or result.verdicts_unmatched:
         print(
             f"  verdicts: {result.verdicts_written} written, "
@@ -153,6 +171,10 @@ def cmd_wrap_finalize(args: argparse.Namespace) -> None:
         )
         if parts:
             print(f"  timing:  {parts}")
+    if result.saved_sources:
+        print(f"  sources: {', '.join(result.saved_sources)}")
+    if result.sync:
+        print(f"  sync:    {result.sync}")
     if result.warnings:
         print("  warnings:")
         for w in result.warnings:

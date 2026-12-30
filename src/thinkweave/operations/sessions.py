@@ -245,6 +245,20 @@ def hooks_record(cfg: Config, key: str) -> bool:
     )
 
 
+def started_note_id(cfg: Config, key: str) -> str:
+    """The note id of a session that ``weave start`` opened; ``""`` for a session
+    that hooks record, or that an importer made."""
+    path = indexed_session_path(cfg, key)
+    if path is None or hooks_record(cfg, key):
+        return ""
+    from thinkweave.operations.verdicts import Ledger
+
+    events = Ledger.read(cfg, key, path.parent).events
+    if not any(e.get("type") == "startup" for e in events):
+        return ""
+    return str((read_session_fm(path) or {}).get("id") or "")
+
+
 # --- Finding it again ---
 
 

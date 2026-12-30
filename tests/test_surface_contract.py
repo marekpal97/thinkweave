@@ -159,7 +159,9 @@ class TestCliSurface:
         # `weave sync` (sync / setup: the vault as a git repository) added
         # 2026-12-30: 55 → 56.
         # `weave start` (a session where no hooks run) added 2026-12-30: 56 → 57.
-        assert len(_DISPATCH) == 57
+        # `weave extract` (weave_extract without MCP) and `weave reject` (the
+        # owner's rejection of a note) added 2026-12-30: 57 → 59.
+        assert len(_DISPATCH) == 59
 
     def test_dispatch_handlers_resolve(self):
         for name, handler in _DISPATCH.items():

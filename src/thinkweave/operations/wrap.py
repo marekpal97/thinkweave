@@ -22,11 +22,14 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+from collections import Counter
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from thinkweave.core.config import Config
+from thinkweave.core.vault_git import VaultGitError, is_git_vault
+from thinkweave.operations.vault_sync import describe, sync_vault
 
 
 @dataclass
@@ -48,6 +51,8 @@ class WrapFinalizeResult:
     verdicts_skipped: int = 0
     verdicts_unmatched: int = 0
     prompts_reprojected: int = 0
+    # Prompts this wrap added to a session that no hook recorded, by origin.
+    prompts_recorded: dict[str, int] = field(default_factory=dict)
     # Compaction-segment chain (#180): the harness session UUIDs this wrap
     # spanned, chronological. Empty for single-segment sessions.
     segments: list[str] = field(default_factory=list)
@@ -63,6 +68,10 @@ class WrapFinalizeResult:
     # The ex-post judge: verdict rows it wrote over the session's ledger.
     ex_post_rows: int = 0
     errors: list[str] = field(default_factory=list)
+    # Sources saved during a session of ``weave start``; they sit outside its folder.
+    saved_sources: list[str] = field(default_factory=list)
+    # What the last step did with a vault in git; "" for any other vault.
+    sync: str = ""
     # Benign anomalies worth surfacing without flipping the exit code
     # (e.g. two verdicts resolving to one prompt).
     warnings: list[str] = field(default_factory=list)
@@ -72,7 +81,7 @@ class WrapFinalizeResult:
     timings: dict[str, float] = field(default_factory=dict)
 
     def as_dict(self) -> dict:
-        return {
+        data = {
             "session_id": self.session_id,
             "project": self.project,
             "orphans_pruned": self.orphans_pruned,
@@ -96,6 +105,10 @@ class WrapFinalizeResult:
             "warnings": self.warnings,
             "timings": self.timings,
         }
+        for key in ("prompts_recorded", "saved_sources", "sync"):
+            if value := getattr(self, key):
+                data[key] = value
+        return data
 
 
 def finalize_wrap(
@@ -107,12 +120,17 @@ def finalize_wrap(
     verdicts: list[dict] | None = None,
     tasks: dict | None = None,
     allow_empty: bool = False,
+    prompts: dict | None = None,
 ) -> WrapFinalizeResult:
     """Run the deterministic post-extraction chain in one process.
 
     Order:
 
-    0. **verdicts** — append the wrap LLM's prompt verdicts (feedback
+    0. **prompts** — for a session that no hook recorded, put the user's prompts
+       into its ledger (:func:`_record_prompts`). ``prompts`` is what the agent
+       supplies: ``{"request": <what a coordinator handed over>, "prompts":
+       [<text>, ...]}``.
+    0.2. **verdicts** — append the wrap LLM's prompt verdicts (feedback
        registers + probe labels) as events (:func:`_append_verdict_events`).
        Runs first so the events land before any archival/indexing the
        later steps trigger.
@@ -143,6 +161,8 @@ def finalize_wrap(
        derived notes is a broken ``/wrap`` (the extraction no-op'd). Records an
        error (exit 1) unless ``allow_empty`` downgrades it to a warning. A
        session that changed files but declared no task is warned.
+    7. **sync** — a vault in git is committed and synced. A sync that fails is a
+       warning: what it committed goes out with the next one.
 
     Every step is wrapped: a failure in one is recorded in ``errors`` and the
     rest still run. Returns a :class:`WrapFinalizeResult`.
@@ -158,7 +178,13 @@ def finalize_wrap(
         chain = []
         result.errors.append(f"resolve: {e}")
 
-    # 0. prompt verdicts → events (#101) -----------------------------------
+    # 0. prompts of a session without hooks --------------------------------
+    try:
+        _record_prompts(cfg, session_id, prompts or {}, result, chain)
+    except Exception as e:  # noqa: BLE001
+        result.errors.append(f"prompts: {e}")
+
+    # 0.2. prompt verdicts → events (#101) ---------------------------------
     if verdicts:
         _t = time.perf_counter()
         try:
@@ -215,7 +241,7 @@ def finalize_wrap(
     if prune:
         _t = time.perf_counter()
         try:
-            from thinkweave.operations.prune import find_orphans, prune_orphans
+            from thinkweave.operations.prune import find_orphans, prune_orphans, wrap_may_prune
 
             # #181/#180: shield every folder the chain resolved to —
             # verdicts were just written there, and their id fields may
@@ -227,7 +253,7 @@ def finalize_wrap(
                 for o in find_orphans(
                     cfg, project=project, current_session_id=session_id
                 )
-                if o not in chain_dirs
+                if o not in chain_dirs and wrap_may_prune(cfg, o)
             ]
             if orphans:
                 pr = prune_orphans(orphans, dry_run=False)
@@ -247,6 +273,7 @@ def finalize_wrap(
         VaultManager(config=cfg).ensure_dirs()
         idx = Indexer(config=cfg)
         try:
+            _list_saved_sources(idx, chain, result)
             stats = idx.rebuild(full=False)
         finally:
             idx.close()
@@ -255,7 +282,7 @@ def finalize_wrap(
         result.edges = stats.get("edges", 0)
         # Verdicts landed in events.jsonl, not session.md — the incremental
         # rebuild above won't re-project this session's prompts on its own.
-        if verdicts:
+        if verdicts or result.prompts_recorded:
             idx = Indexer(config=cfg)
             try:
                 result.prompts_reprojected = sum(
@@ -406,7 +433,43 @@ def finalize_wrap(
     except Exception as e:  # noqa: BLE001 — a broken rail must not mask the rest
         result.warnings.append(f"landing-gap check: {e}")
 
+    # 7. sync a vault in git ----------------------------------------------
+    # Last, so that it takes everything above along.
+    if is_git_vault(cfg.vault_root):
+        _t = time.perf_counter()
+        try:
+            _final_sync(cfg, result)
+        except Exception as e:  # noqa: BLE001 — the wrap is done; a later sync pushes it
+            result.sync = "NOT synced; the next `weave sync` takes this session along"
+            result.warnings.append(f"sync: {describe(e) if isinstance(e, VaultGitError) else e}")
+        finally:
+            result.timings["sync"] = time.perf_counter() - _t
+
     return result
+
+
+def _final_sync(cfg: Config, result: WrapFinalizeResult) -> None:
+    done, twice = sync_vault(cfg)
+    if not done.remote:
+        result.sync = f"{done.committed} file(s) committed; the vault has no remote"
+    else:
+        result.sync = f"{done.committed} file(s) committed, {len(done.pulled)} pulled, pushed"
+    result.warnings.extend(twice)
+
+
+def _list_saved_sources(idx, chain: list, result: WrapFinalizeResult) -> None:
+    """Write the sources that name this session onto its note."""
+    for _stream, folder, fm in chain:
+        if folder is None or not (fm or {}).get("id"):
+            continue
+        rows = idx.db.execute(
+            "SELECT id FROM notes WHERE type = 'source' "
+            "AND json_extract(frontmatter, '$.source_session') = ? ORDER BY id",
+            (fm["id"],),
+        ).fetchall()
+        if ids := [row["id"] for row in rows]:
+            idx.vault.update_note(folder / "session.md", frontmatter_updates={"saved_sources": ids})
+            result.saved_sources.extend(ids)
 
 
 def _resolve_session_chain(
@@ -562,6 +625,123 @@ def _source_session_of(cfg: Config, session_note_id: str) -> str:
     return str(fm.get("source_session") or "")
 
 
+def _record_prompts(
+    cfg: Config,
+    session_id: str,
+    supplied: dict,
+    result: WrapFinalizeResult,
+    chain: list[tuple[Path, Path | None, dict | None]],
+) -> None:
+    """The choice between the two ways a session's prompts reach its ledger.
+
+    Hooks wrote them: nothing to add. Else they come from the harness's
+    transcript, or from the agent when this machine holds none. Each added event
+    names that in ``origin``: ``transcript``, ``agent``, or ``coordinator`` for
+    the request that another agent handed over. A second wrap adds what is new.
+    """
+    from thinkweave.core.buffer import append_event
+    from thinkweave.core.events import hook_prompt, iter_jsonl
+    from thinkweave.operations.sessions import STARTED
+    from thinkweave.operations.transcript_prompts import typed_prompts
+    from thinkweave.operations.verdicts import Ledger
+
+    request, texts = supplied.get("request") or "", supplied.get("prompts") or []
+    if any(hook_prompt(row) for stream, _folder, _fm in chain for row in iter_jsonl(stream)):
+        if request or texts:
+            result.warnings.append("prompts: hooks recorded them, so the supplied ones are not used")
+        return
+    if not chain:
+        if request or texts:
+            result.errors.append(f"prompts: there is no session {session_id}")
+        return
+    target, folder, fm = chain[0]
+    fm = fm or {}
+    ledger = Ledger.read(cfg, str(fm.get("source_session") or session_id), folder)
+    started = [
+        e for e in ledger.events if e.get("type") == "startup" and e.get("lifecycle") == STARTED
+    ]
+    if not (started or request or texts):
+        return  # not a session of `weave start`: a stub, or an import
+
+    held = [(str(e.get("ts")), e.get("text"), e["origin"])
+            for e in ledger.events if e.get("type") == "prompt"]
+    harness, thread = str(fm.get("harness") or ""), str(fm.get("harness_session") or "")
+    def new_origin(text: str, origin: str) -> str:
+        return "coordinator" if request.strip() == text.strip() else origin
+
+    typed = typed_prompts(harness, thread)
+    new = [
+        (p.ts, p.text, new_origin(p.text, "transcript"))
+        for p in _of_this_session(cfg, typed, ledger, thread)
+    ]
+    now = datetime.now(timezone.utc)
+    if not typed:
+        left = Counter(text for _ts, text, origin in held if origin != "transcript")
+        for n, text in enumerate(texts):
+            if left[text] > 0:
+                left[text] -= 1
+            else:
+                ts = (now + timedelta(microseconds=n)).isoformat()
+                new.append((ts, text, new_origin(text, "agent")))
+    if request and (request.strip(), "coordinator") not in {
+        (text.strip(), origin) for _ts, text, origin in held + new
+    }:
+        # Handed over when the session began.
+        began = started[0]["ts"] if started else now.isoformat()
+        new.insert(0, (began, request, "coordinator"))
+
+    for ts, text, origin in new:
+        append_event(target, {
+            "ts": ts, "type": "prompt", "text": text, "session_id": ledger.session_key,
+            "origin": origin,
+        }, harness=harness)
+        result.prompts_recorded[origin] = result.prompts_recorded.get(origin, 0) + 1
+    if not (typed or held or new):
+        result.errors.append(
+            "prompts: no hook recorded this session and this machine holds no transcript of "
+            "it. Pass every user prompt word for word with --prompts"
+        )
+
+
+def _of_this_session(cfg: Config, typed: list, ledger, thread: str) -> list:
+    """The prompts of a harness session that belong to this session and that its
+    ledger does not hold yet: those after the last one that an earlier session
+    took. A harness session can hold several pieces of work, one after the
+    other, each with a session of its own."""
+    from thinkweave.core.events import parse_ts
+    from thinkweave.core.vault import indexed_session_folders
+
+    def prompts(events: list[dict]) -> list[dict]:
+        return [e for e in events if e.get("type") == "prompt"]
+
+    def began(events: list[dict]) -> datetime:
+        return next(parse_ts(str(e.get("ts"))) for e in events if e.get("type") == "startup")
+
+    if not typed:
+        return []
+    others = [
+        type(ledger).read(cfg, key, folder).events
+        for key, folder in indexed_session_folders(cfg, thread).items()
+        if key != ledger.session_key
+    ]
+    mine = began(ledger.events)
+    later = [began(events) for events in others if began(events) > mine]
+    if later and prompts(ledger.events):
+        return []  # wrapped before; what came since belongs to the later one
+    floor = max(
+        (parse_ts(str(e.get("ts"))) for events in others if began(events) < mine
+         for e in prompts(events) if e.get("origin") != "agent"),
+        default=None,
+    )
+    taken = {e.get("ts") for events in [ledger.events, *others] for e in prompts(events)}
+    return [
+        p for p in typed
+        if p.ts not in taken
+        and (floor is None or parse_ts(p.ts) > floor)
+        and (not later or parse_ts(p.ts) < min(later))
+    ]
+
+
 # The registers the prompt-verdict rail accepts. ``correction`` /
 # ``confirmation`` persist as frozen-shape ``feedback`` events (the human
 # reward channel); ``probe`` persists as a sibling ``probe`` event that
@@ -593,14 +773,14 @@ def pin_verdicts(cfg: Config, session_id: str, verdicts: list[dict]) -> WrapFina
 
     result = WrapFinalizeResult(session_id=session_id)
     live = buffer_path(cfg.weave_dir, session_id)
-    chain = _resolve_session_chain(cfg, session_id, _session_project(cfg, session_id))
+    chain = _resolve_session_chain(cfg, session_id, session_project(cfg, session_id))
     if live not in {ev for ev, _d, _fm in chain}:
         chain.insert(0, (live, None, {"harness": active().id}))
     _append_verdict_events(session_id, verdicts, result, chain)
     return result
 
 
-def _session_project(cfg: Config, session_id: str) -> str:
+def session_project(cfg: Config, session_id: str) -> str:
     """The project whose ``sessions/`` holds this harness session's note;
     ``""`` before the session has a note."""
     from thinkweave.core.vault import VaultManager, find_session_note_by_source
@@ -633,7 +813,8 @@ def _append_verdict_events(
     is exact.
     ``correction`` / ``confirmation`` write ``feedback`` events; ``probe``
     writes a sibling ``probe`` event that ``extract_prompts`` folds into
-    ``Prompt.classification``. Each carries ``prompt_ref`` — the 120-char
+    ``Prompt.classification``. A verdict's ``note`` id, when it is about one, goes
+    along. Each carries ``prompt_ref`` — the 120-char
     prefix the labeler has always joined on — beside the additive optional
     ``about`` and ``text`` keys: ``text`` is the whole prompt, capped, so a
     quoted correction is readable instead of cut mid-word.
@@ -782,6 +963,8 @@ def _append_verdict_events(
             event["register"] = register
         if about:
             event["about"] = about[:300]
+        if v.get("note"):
+            event["note"] = str(v["note"])
         lines.setdefault(target, []).append(event)
 
     for events_file, file_events in lines.items():

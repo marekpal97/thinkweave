@@ -47,6 +47,7 @@ from thinkweave.surfaces.cli.notes import (
     cmd_decisions,
     cmd_link,
     cmd_project,
+    cmd_reject,
     cmd_search,
     cmd_show,
     cmd_update,
@@ -67,6 +68,7 @@ from thinkweave.surfaces.cli.skill import cmd_skill
 from thinkweave.surfaces.cli.start import cmd_start
 from thinkweave.surfaces.cli.steering import cmd_steering
 from thinkweave.surfaces.cli.sync import cmd_sync
+from thinkweave.surfaces.cli.extract import cmd_extract
 from thinkweave.surfaces.cli.themes import cmd_themes
 from thinkweave.surfaces.cli.trajectory import cmd_trajectory
 from thinkweave.surfaces.cli.util import (
@@ -87,7 +89,7 @@ _DISPATCH = {
     # ── Agent-Bash entries ────────────────────────────────────────────
     # The narrow subcommands in-session agents / dream workers call
     # from a Bash tool mid-flow (everything else agents reach via MCP):
-    # `weave start`, `weave wrap-finalize`, `weave sync`, `weave hubs apply-linkage`, `weave landing --doc`,
+    # `weave start`, `weave extract`, `weave reject`, `weave wrap-finalize`, `weave sync`, `weave hubs apply-linkage`, `weave landing --doc`,
     # `weave judge --rejudge/--drain`, `weave health --json`, `weave learn
     # check/probe`, `weave explain locate/check` (retrieval is the skills'
     # job, and MCP calls already land in context_served).
@@ -95,6 +97,8 @@ _DISPATCH = {
     "wrap-finalize": cmd_wrap_finalize,
     "session-id": cmd_session_id,
     "start": cmd_start,
+    "extract": cmd_extract,
+    "reject": cmd_reject,
     "sync": cmd_sync,
     "health": cmd_health,
     "hubs": cmd_hubs,

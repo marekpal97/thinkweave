@@ -67,6 +67,19 @@ def add_note_subparsers(sub) -> None:
             "instead of sources/<bucket>/<author>/<slug>/source.md."
         ),
     )
+    p_add.add_argument(
+        "--frontmatter-json", default="",
+        help=(
+            "Path to a JSON object of extra frontmatter ('-' reads stdin). Carries "
+            "lists and texts with commas as they are; -f tokens win on key collision."
+        ),
+    )
+
+    p_reject = sub.add_parser(
+        "reject", help="Mark a note as rejected by the owner, with the reason; the note stays"
+    )
+    p_reject.add_argument("note_id")
+    p_reject.add_argument("--reason", required=True, help="The owner's reason, word for word")
 
     p_search = sub.add_parser("search", help="Search the vault")
     p_search.add_argument("query", nargs="?", default="")
@@ -695,6 +708,27 @@ def add_admin_subparsers(sub) -> None:
     )
     p_start.add_argument("--model", default="", help="The model this session runs on")
 
+    p_extract = sub.add_parser(
+        "extract",
+        help=(
+            "Write a session's summary, insights and decisions: weave_extract "
+            "for an agent without the MCP server. `weave wrap-finalize` comes next."
+        ),
+    )
+    p_extract.add_argument(
+        "payload",
+        help=(
+            "Path to a JSON object with the fields of weave_extract: summary, "
+            "insights, decisions, plan_path, plan_summary ('-' reads stdin)"
+        ),
+    )
+    p_extract.add_argument("--session", "-s", default="", help="Default: the open session")
+    p_extract.add_argument("--project", "-p", default="", help="Default: the session's own")
+    p_extract.add_argument(
+        "--force", action="store_true",
+        help="Write again a session that is processed already; replaces its notes",
+    )
+
     p_sync = sub.add_parser(
         "sync",
         help=(
@@ -751,7 +785,7 @@ def add_admin_subparsers(sub) -> None:
     )
     p_wrap_finalize.add_argument(
         "--project", "-p", default="",
-        help="Project (defaults to THINKWEAVE_PROJECT)",
+        help="Project (defaults to THINKWEAVE_PROJECT, then to the session's own)",
     )
     p_wrap_finalize.add_argument(
         "--json", action="store_true",
@@ -776,11 +810,20 @@ def add_admin_subparsers(sub) -> None:
             "JSON list of prompt verdicts composed by the wrap LLM: "
             '[{"prompt": "<text or prefix>", "register": '
             '"correction"|"confirmation"|"probe", "about": "<referent '
-            'clause>"}, ...]. Matched against the session\'s captured '
+            'clause>", "note": "<id of the note it is about, if any>"}, ...]. Matched against the session\'s captured '
             "prompt events; feedback registers append frozen-shape "
             "feedback events, probe appends probe classification events "
             "(idempotent). about grounds the verdict in session context "
             "for downstream consumers."
+        ),
+    )
+    p_wrap_finalize.add_argument(
+        "--prompts", default="",
+        help=(
+            "Path to the user's prompts, word for word, for a session without "
+            "hooks whose transcript is not on this machine ('-' reads stdin). JSON: "
+            '{"request": "<what a coordinator handed over>", "prompts": ["<text>", ...]}. '
+            "The request alone is also of use beside a transcript."
         ),
     )
     p_wrap_finalize.add_argument(
