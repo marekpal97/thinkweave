@@ -66,6 +66,9 @@ def _args(**overrides) -> argparse.Namespace:
         limit=10,
         concept="",
         match_mode="any",
+        since="",
+        until="",
+        session="",
     )
     base.update(overrides)
     return argparse.Namespace(**base)
@@ -153,7 +156,7 @@ class TestMcpSearchShape:
 
 
 def _ctx_args(**overrides) -> argparse.Namespace:
-    base = dict(query="", project="", tags="", concepts="", limit=5)
+    base = dict(query="", project="", tags="", concepts="", limit=5, session="")
     base.update(overrides)
     return argparse.Namespace(**base)
 

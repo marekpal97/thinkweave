@@ -13,11 +13,19 @@ Notable changes to ThinkWeave. Versioning is SemVer on a 0.x contract: the
 - `weave sync` combines task notes that two machines changed, indexes what it
   pulled (also prompts and searches), and pushes work that does not merge to a
   `conflict/` branch.
+- `weave start` opens a session where no hooks run: it syncs the vault, prints
+  the session id and serves the startup context. It stops when the `rsi-rail`
+  repo's `thinkweave/weave-version` names another commit of weave.
+- `weave search`, `show`, `context` and `graph` log what they served to the
+  open session, also when hooks opened it. `--session` names another one.
+- `weave search` takes `--since` and `--until`, in every mode.
 - The user-scope `config.toml` accepts `weave_dir`, which wins over the
   vault's own key.
 
 ### Fixed
 
+- A prompt that sits in the live buffer and in the session folder is listed once.
+- The round manifest names the commit of a weave installed from git.
 - `weave config set-vault` keeps the other keys in the user-scope file.
 
 ## [0.4.0] — 2026-11-16

@@ -1373,10 +1373,15 @@ def active() -> HarnessProfile:
 
 
 def env_session_id() -> str:
-    """The current harness session id, read from whichever declared
+    """The current harness session id; see :func:`env_session`."""
+    return env_session()[1]
+
+
+def env_session() -> tuple[str, str]:
+    """The running harness and its session id, read from whichever declared
     session-id env var carries a value — active profile first, then every
-    other registered one. ``""`` when none carries one (a genuinely headless
-    run); callers fall back to their own scheme.
+    other registered one. Both ``""`` when none carries one (a genuinely
+    headless run); callers fall back to their own scheme.
     """
     ordered = [active()] + [
         factory() for name, factory in PROFILES.items() if name != active().id
@@ -1389,5 +1394,5 @@ def env_session_id() -> str:
             seen.add(env)
             value = os.environ.get(env, "").strip()
             if value:
-                return value
-    return ""
+                return profile.id, value
+    return "", ""

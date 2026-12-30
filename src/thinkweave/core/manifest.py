@@ -3,7 +3,7 @@
 ``collect`` is the one producer. Its dict is the ``manifest`` round field
 (``task_contract._ROUND_CHECKERS``): the rsi-rail repo's commit and dirty
 flag when a repo is configured, the harness that ran the stint, and the
-reader versions — the thinkweave source commit (or its package version),
+reader versions — the thinkweave commit (or its package version),
 the funloops commit the installed ``devloop`` was pinned to, the plugin
 versions a dev-link exposes to each harness, and the git repo the stint ran
 in (``project``: its root, commit and dirty flag), whose committed texts the
@@ -181,9 +181,7 @@ def _repo_state(directory: str) -> dict | None:
 
 
 def _readers(cwd: str = "") -> dict:
-    readers: dict = {
-        "thinkweave": _source_commit(thinkweave.__file__) or thinkweave.__version__
-    }
+    readers: dict = {"thinkweave": weave_version()}
     if funloops := _pinned("devloop"):
         readers["funloops"] = funloops
     plugins = {
@@ -194,6 +192,17 @@ def _readers(cwd: str = "") -> dict:
     if project := _repo_state(cwd):
         readers["project"] = project
     return readers
+
+
+def weave_version() -> str:
+    """The weave that runs: the commit of its checkout, or the commit a git
+    install was resolved from. An install that names no commit gives the
+    package version, which many commits share."""
+    return (
+        _source_commit(thinkweave.__file__)
+        or _pinned("thinkweave")
+        or thinkweave.__version__
+    )
 
 
 def _source_commit(module_file: str) -> str:

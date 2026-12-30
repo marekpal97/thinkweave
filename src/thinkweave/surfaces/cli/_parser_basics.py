@@ -8,6 +8,8 @@ shared ``sub = parser.add_subparsers(dest='command')`` so the
 
 from __future__ import annotations
 
+from datetime import date
+
 from thinkweave.core.harness import PROFILES
 from thinkweave.core.schemas import LINKABLE_EDGE_TYPES, NoteType
 from thinkweave.core.task_contract import TASK_GRAINS
@@ -30,6 +32,20 @@ def _add_harness_flag(*parsers) -> None:
                 "Which agent harness to install into / inspect "
                 "(default: $THINKWEAVE_HARNESS, else claude-code)."
             ),
+        )
+
+
+def iso_date(value: str) -> str:
+    """An argparse type; its name is what the error message shows."""
+    return date.fromisoformat(value).isoformat() if value else ""
+
+
+def _add_session_flag(*parsers) -> None:
+    """For the reads that are logged to a session."""
+    for p in parsers:
+        p.add_argument(
+            "--session", default="",
+            help="Session this read is logged to (default: the one that is open here)",
         )
 
 
@@ -58,6 +74,8 @@ def add_note_subparsers(sub) -> None:
     p_search.add_argument("--project", "-p", default="")
     p_search.add_argument("--tags", default="", help="Comma-separated tags")
     p_search.add_argument("--limit", "-n", type=int, default=10)
+    p_search.add_argument("--since", type=iso_date, default="", help="Earliest ISO date (YYYY-MM-DD)")
+    p_search.add_argument("--until", type=iso_date, default="", help="Latest ISO date, included")
     p_search.add_argument("--concept", "-c", default="", help="Search by concept (comma-separated for multi)")
     p_search.add_argument(
         "--match-mode", default="any", choices=["any", "all"],
@@ -113,6 +131,8 @@ def add_note_subparsers(sub) -> None:
     p_context.add_argument("--query", "-q", default="")
     p_context.add_argument("--concepts", default="", help="Comma-separated concepts for concept-based retrieval")
     p_context.add_argument("--limit", "-n", type=int, default=5)
+
+    _add_session_flag(p_search, p_show, p_graph, p_context)
 
     p_backlog = sub.add_parser("backlog", help="List notes tagged 'todo'")
     p_backlog.add_argument("--project", "-p", default="", help="Filter by project")
@@ -659,6 +679,21 @@ def add_admin_subparsers(sub) -> None:
     _add_harness_flag(p_install, p_uninstall, p_pause, p_resume)
 
     sub.add_parser("init", help="Initialize a new vault")
+
+    p_start = sub.add_parser(
+        "start",
+        help=(
+            "Start a session without hooks: sync the vault, open a session, and "
+            "print its id and the startup context. Later reads are logged to it."
+        ),
+    )
+    p_start.add_argument("--project", "-p", default="", help="Default: from the working folder")
+    # Not --harness's own dest: that one accepts registered harnesses only.
+    p_start.add_argument(
+        "--harness", dest="product", default="",
+        help="The product this session runs in, when weave cannot tell",
+    )
+    p_start.add_argument("--model", default="", help="The model this session runs on")
 
     p_sync = sub.add_parser(
         "sync",

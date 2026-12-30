@@ -20,10 +20,22 @@ def cmd_sync(args: argparse.Namespace) -> None:
         else:
             _sync(cfg)
     except vault_git.VaultGitError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        for path, reason in getattr(exc, "files", {}).items():
-            print(f"  conflict: {path}" + (f" ({reason})" if reason else ""), file=sys.stderr)
+        print(f"error: {describe(exc)}", file=sys.stderr)
         sys.exit(1)
+
+
+def describe(exc: vault_git.VaultGitError) -> str:
+    """The message, with a line for each file in conflict."""
+    lines = [str(exc)]
+    for path, reason in getattr(exc, "files", {}).items():
+        lines.append(f"  conflict: {path}" + (f" ({reason})" if reason else ""))
+    return "\n".join(lines)
+
+
+def sync_vault(cfg: Config) -> vault_git.SyncResult:
+    from thinkweave.operations.tasks import merge_task_notes
+
+    return vault_git.sync(cfg, merge_task_notes)
 
 
 def _setup(cfg: Config, remote: str) -> None:
@@ -53,9 +65,7 @@ def _setup(cfg: Config, remote: str) -> None:
 
 
 def _sync(cfg: Config) -> None:
-    from thinkweave.operations.tasks import merge_task_notes
-
-    result = vault_git.sync(cfg, merge_task_notes)
+    result = sync_vault(cfg)
     print(
         f"Committed: {result.committed}, Pulled: {len(result.pulled)}, "
         f"Pushed: {'yes' if result.pushed else 'no'}"

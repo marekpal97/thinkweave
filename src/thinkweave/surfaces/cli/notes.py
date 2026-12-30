@@ -9,6 +9,7 @@ from pathlib import Path
 
 from thinkweave.core.config import load_config
 from thinkweave.core.schemas import NoteType
+from thinkweave.surfaces.cli.start import log_read, reading_session
 
 
 def cmd_add(args: argparse.Namespace) -> None:
@@ -33,10 +34,21 @@ def cmd_search(args: argparse.Namespace) -> None:
     from thinkweave.retrieval import SemanticSearchUnavailable
 
     cfg = load_config()
+    session = reading_session(cfg, args)
+    # A bare day sorts before every time on that day, and `until` includes it.
+    until = args.until and f"{args.until}T24"
 
     mode = args.mode
     if args.semantic and mode == "fts":
         mode = "similar"
+
+    def log(results: list) -> None:
+        asked = {
+            "query": args.query, "mode": mode, "type": args.type, "project": args.project,
+            "tags": args.tags, "concepts": args.concept, "since": args.since,
+            "until": args.until, "limit": args.limit,
+        }
+        log_read(cfg, session, "search", asked, [r.id for r in results])
 
     type_arg: str | list[str] = args.type
     if args.type and "," in args.type:
@@ -56,8 +68,11 @@ def cmd_search(args: argparse.Namespace) -> None:
             note_type=type_arg,
             limit=args.limit,
             match_mode=args.match_mode,
+            since=args.since,
+            until=until,
         )
         s.close()
+        log(results)
 
         label = (
             concept_list[0]
@@ -82,11 +97,13 @@ def cmd_search(args: argparse.Namespace) -> None:
     try:
         if mode == "similar":
             results = ops_search.query_similar(
-                cfg, args.query, note_type=type_arg, project=args.project, limit=args.limit
+                cfg, args.query, note_type=type_arg, project=args.project,
+                since=args.since, until=until, limit=args.limit,
             )
         elif mode == "hybrid":
             results = ops_search.query_hybrid(
-                cfg, args.query, note_type=type_arg, project=args.project, limit=args.limit
+                cfg, args.query, note_type=type_arg, project=args.project,
+                since=args.since, until=until, limit=args.limit,
             )
         else:
             results = ops_search.query_fts(
@@ -95,11 +112,14 @@ def cmd_search(args: argparse.Namespace) -> None:
                 note_type=type_arg,
                 project=args.project,
                 tags=tags,
+                since=args.since,
+                until=until,
                 limit=args.limit,
             )
     except SemanticSearchUnavailable as exc:
         print(f"Semantic retrieval unavailable: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
+    log(results)
 
     if not results:
         print("No results found.")
@@ -120,6 +140,7 @@ def cmd_show(args: argparse.Namespace) -> None:
     from thinkweave.retrieval.search import Search
 
     cfg = load_config()
+    session = reading_session(cfg, args)
     s = Search(config=cfg)
     note = s.get_note_by_id(args.id)
     s.close()
@@ -127,6 +148,7 @@ def cmd_show(args: argparse.Namespace) -> None:
     if not note:
         print(f"Note {args.id} not found.")
         sys.exit(1)
+    log_read(cfg, session, "show", {"id": args.id}, [args.id])
 
     vm = VaultManager(config=cfg)
     full_path = vm.root / note["path"]
@@ -176,6 +198,7 @@ def cmd_context(args: argparse.Namespace) -> None:
     from thinkweave.operations.search import query_context
 
     cfg = load_config()
+    session = reading_session(cfg, args)
     tags = [t.strip() for t in args.tags.split(",") if t.strip()] if args.tags else None
     concepts = [c.strip() for c in args.concepts.split(",") if c.strip()] if args.concepts else None
 
@@ -187,6 +210,11 @@ def cmd_context(args: argparse.Namespace) -> None:
         concepts=concepts,
         limit=args.limit,
     )
+    asked = {
+        "query": args.query, "project": args.project, "tags": args.tags,
+        "concepts": args.concepts, "limit": args.limit,
+    }
+    log_read(cfg, session, "context", asked, [r.id for r in results])
 
     if not results:
         print("No context available.")

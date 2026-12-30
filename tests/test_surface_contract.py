@@ -158,7 +158,8 @@ class TestCliSurface:
         # Config field metadata, dec-db6baaab) added 2026-11-01: 54 → 55.
         # `weave sync` (sync / setup: the vault as a git repository) added
         # 2026-12-30: 55 → 56.
-        assert len(_DISPATCH) == 56
+        # `weave start` (a session where no hooks run) added 2026-12-30: 56 → 57.
+        assert len(_DISPATCH) == 57
 
     def test_dispatch_handlers_resolve(self):
         for name, handler in _DISPATCH.items():
