@@ -220,15 +220,22 @@ def test_history_that_was_taken_out_is_not_pushed_back(pair, remote, tmp_path, b
     assert "mine.md" in listed and "secret.md" not in listed
 
 
-@pytest.mark.parametrize("how", ["start", "conflict", "pulled by hand", "pushed by hand"])
+@pytest.mark.parametrize(
+    "how", ["start", "conflict", "pulled by hand", "pushed by hand", "cloned", "cloned and fetched"]
+)
 def test_a_vault_that_is_not_level_with_the_remote_brings_nothing_back(pair, remote, tmp_path, how):
     """It holds the secret and work of its own, and has seen a newer remote."""
     laptop, other = pair
-    other.weave("sync")
+    cloned = how.startswith("cloned")
+    if not cloned:
+        other.weave("sync")
     if how != "pushed by hand":
         laptop.write(f"{SESSION}/secret.md", note("n-00000005", "Secret"))
         laptop.weave("sync")
-    if how == "pulled by hand":
+    if cloned:
+        shutil.rmtree(other.vault)
+        run_git("clone", "-q", str(remote), str(other.vault), cwd=tmp_path)
+    elif how == "pulled by hand":
         other.git("pull", "-q", "origin", "main")
     elif how == "pushed by hand":
         other.write(f"{SESSION}/secret.md", note("n-00000005", "Secret"))
@@ -247,6 +254,8 @@ def test_a_vault_that_is_not_level_with_the_remote_brings_nothing_back(pair, rem
     rewrite(remote, tmp_path, back=2 if how in ("start", "conflict") else 1)
     other.write(f"{SESSION}/found.md", note("n-00000001", "zebra plan"))
     other.write(f"{SESSION}/mine.md", note("n-00000006", "Mine"))
+    if how == "cloned and fetched":
+        other.git("fetch", "-q")
 
     assert "was rewritten" in other.weave("sync", fails=True)
     assert "secret.md" not in run_git("ls-tree", "-r", "--name-only", "main", cwd=remote)

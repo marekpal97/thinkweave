@@ -360,12 +360,15 @@ def _take_remote(root: Path) -> str | None:
     bring them back. ``_SEEN`` stays then, so that every later sync stops too."""
     theirs, ours = _rev(root, _REMOTE_REF), _rev(root, "HEAD")
     if theirs and ours and not _is_ancestor(root, ours, theirs):
-        # At the last sync, and by git's own log, which knows of a pull or push by hand.
-        had = _run(root, "log", "-g", "--format=^%H", _REMOTE_REF, "--").stdout.split()
-        had += [f"^{seen}" for seen in [_rev(root, _SEEN)] if seen]
+        # At the last sync, and by git's own log, which knows of the clone, and of
+        # a pull or push by hand. A line there starts with the old and new commit.
+        seen, moves = _rev(root, _SEEN), _git_dir(root) / "logs" / _REMOTE_REF
+        lines = moves.read_text("utf-8", "replace").splitlines() if moves.exists() else []
+        commits = {seen, *(commit for line in lines for commit in line.split()[:2])}
+        had = [f"^{commit}" for commit in commits if commit and commit.strip("0")]
         only_here = _git(root, "rev-list", ours, f"^{theirs}").split()
         never_there = _git(
-            root, "rev-list", "--stdin", stdin="\n".join([ours, f"^{theirs}", *had, ""])
+            root, "rev-list", "--ignore-missing", "--stdin", stdin="\n".join([ours, f"^{theirs}", *had, ""])
         ).split()
         if gone := [commit for commit in only_here if commit not in set(never_there)]:
             raise VaultGitError(
