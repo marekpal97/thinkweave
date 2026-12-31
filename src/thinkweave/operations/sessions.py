@@ -172,7 +172,9 @@ def open_session(
     it is a new one under its own key: a thread can hold several pieces of work,
     and each is wrapped on its own.
     """
-    if harness_session and hooks_record(cfg, harness_session):
+    from thinkweave.operations.verdicts import Ledger
+
+    if harness_session and hooks_recorded(Ledger.read(cfg, harness_session).events):
         session = Session(harness_session, harness_name)
     else:
         session = Session(str(uuid.uuid4()), harness_name, harness_session)
@@ -232,28 +234,28 @@ def record_startup(cfg: Config, session: Session, startup: Startup) -> None:
         append_event(buffer, event, harness=session.harness)
 
 
-def hooks_record(cfg: Config, key: str) -> bool:
-    """Whether hooks record the session under this key. Other commands write to
+def hooks_recorded(events: Iterable[dict]) -> bool:
+    """Whether hooks record the session with this ledger. Other commands write to
     its buffer too, so only what a hook alone writes counts."""
-    from thinkweave.operations.verdicts import Ledger
-
     return any(
         hook_prompt(event)
         or (event.get("type") == "startup" and event.get("lifecycle") != STARTED)
-        for event in Ledger.read(cfg, key).events
+        for event in events
     )
 
 
+def opened_by_start(events: list[dict]) -> bool:
+    """Whether ``weave start`` opened the session with this ledger, and not a hook
+    or an importer."""
+    return any(e.get("type") == "startup" for e in events) and not hooks_recorded(events)
+
+
 def started_note_id(cfg: Config, key: str) -> str:
-    """The note id of a session that ``weave start`` opened; ``""`` for a session
-    that hooks record, or that an importer made."""
-    path = indexed_session_path(cfg, key)
-    if path is None or hooks_record(cfg, key):
-        return ""
+    """The note id of a session that ``weave start`` opened; ``""`` for any other."""
     from thinkweave.operations.verdicts import Ledger
 
-    events = Ledger.read(cfg, key, path.parent).events
-    if not any(e.get("type") == "startup" for e in events):
+    path = indexed_session_path(cfg, key)
+    if path is None or not opened_by_start(Ledger.read(cfg, key, path.parent).events):
         return ""
     return str((read_session_fm(path) or {}).get("id") or "")
 

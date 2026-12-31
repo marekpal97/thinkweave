@@ -628,17 +628,18 @@ def extract_session(
 
 
 def _lacks_prompts(cfg: Config, session_path: Path) -> bool:
-    from thinkweave.operations.sessions import started_note_id
+    from thinkweave.operations.sessions import opened_by_start
     from thinkweave.operations.transcript_prompts import typed_prompts
     from thinkweave.operations.verdicts import Ledger
 
     fields = read_session_fm(session_path) or {}
-    key = str(fields.get("source_session") or "")
-    if not key or not started_note_id(cfg, key):
-        return False
-    held = Ledger.read(cfg, key, session_path.parent).events
-    return not any(e.get("type") == "prompt" for e in held) and not typed_prompts(
-        str(fields.get("harness") or ""), str(fields.get("harness_session") or "")
+    ledger = Ledger.read(cfg, str(fields.get("source_session") or ""), session_path.parent)
+    return (
+        opened_by_start(ledger.events)
+        and not ledger.prompts()
+        and not typed_prompts(
+            str(fields.get("harness") or ""), str(fields.get("harness_session") or "")
+        )
     )
 
 
