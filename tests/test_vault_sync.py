@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -179,40 +180,89 @@ def test_a_clone_of_one_other_branch_reaches_main_as_the_message_says(pair, remo
 # --- A remote whose history is not ours ---
 
 
-def rewrite(remote, tmp_path, *, root: bool) -> None:
-    """Take found.md out of the remote's history, as after a leak."""
+def rewrite(remote, tmp_path, *, back: int) -> None:
+    """Take secret.md out of the remote's last commits, as after a leak; with
+    ``back=0`` in a history that starts anew."""
     clone = tmp_path / "rewriter"
     run_git("clone", "-q", str(remote), str(clone), cwd=tmp_path)
     identity = ("-c", "user.name=x", "-c", "user.email=x@x")
-    if root:
-        run_git("checkout", "-q", "--orphan", "clean", cwd=clone)
+    if back:
+        run_git("reset", "-q", "--soft", f"HEAD~{back}", cwd=clone)
     else:
-        run_git("reset", "-q", "--soft", "HEAD~1", cwd=clone)
+        run_git("checkout", "-q", "--orphan", "clean", cwd=clone)
     run_git("rm", "-qf", f"{SESSION}/secret.md", cwd=clone)
     run_git(*identity, "commit", "-q", "--allow-empty", "-m", "clean", cwd=clone)
     run_git("push", "-qf", "origin", "HEAD:main", cwd=clone)
 
 
-@pytest.mark.parametrize("root", [True, False])
+@pytest.mark.parametrize("back", [0, 1])
 @pytest.mark.parametrize("fetched_by_hand", [True, False])
-def test_history_that_was_taken_out_is_not_pushed_back(pair, remote, tmp_path, root, fetched_by_hand):
+def test_history_that_was_taken_out_is_not_pushed_back(pair, remote, tmp_path, back, fetched_by_hand):
     laptop, other = pair
     laptop.write(f"{SESSION}/secret.md", note("n-00000005", "Secret"))
     laptop.weave("sync")
     other.weave("sync")
-    rewrite(remote, tmp_path, root=root)
+    rewrite(remote, tmp_path, back=back)
     main = run_git("rev-parse", "main", cwd=remote)
     other.write(f"{SESSION}/mine.md", note("n-00000006", "Mine"))
     if fetched_by_hand:
         other.git("fetch", "-q")
 
     for _ in range(2):  # and it does not wear off
-        assert "was rewritten" in other.weave("sync", fails=True)
+        out = other.weave("sync", fails=True)
+        assert "was rewritten" in out
     assert run_git("for-each-ref", "--format=%(refname) %(objectname)", cwd=remote) == (
         f"refs/heads/main {main}"
     )
     # The command that the message names lists what is only here.
-    assert "mine.md" in other.git("diff", "--stat", "refs/weave/remote", "main")
+    command = re.search(r"`git (diff [^`]+)`", out)[1]
+    listed = other.git(*command.split())
+    assert "mine.md" in listed and "secret.md" not in listed
+
+
+@pytest.mark.parametrize("how", ["start", "conflict", "pulled by hand", "pushed by hand"])
+def test_a_vault_that_is_not_level_with_the_remote_brings_nothing_back(pair, remote, tmp_path, how):
+    """It holds the secret and work of its own, and has seen a newer remote."""
+    laptop, other = pair
+    other.weave("sync")
+    if how != "pushed by hand":
+        laptop.write(f"{SESSION}/secret.md", note("n-00000005", "Secret"))
+        laptop.weave("sync")
+    if how == "pulled by hand":
+        other.git("pull", "-q", "origin", "main")
+    elif how == "pushed by hand":
+        other.write(f"{SESSION}/secret.md", note("n-00000005", "Secret"))
+        other.git("add", "-A")
+        other.git("-c", "user.name=x", "-c", "user.email=x@x", "commit", "-qm", "x")
+        other.git("push", "-q", "origin", "main")
+    else:
+        other.weave("sync")
+        laptop.write(f"{SESSION}/found.md", note("n-00000001", "Newer"))
+        laptop.weave("sync")
+        other.write(f"{SESSION}/found.md", note("n-00000001", "Own"))
+        if how == "conflict":
+            other.weave("sync", fails=True)
+        else:
+            other.hook("session_start", session_id="h", source="startup", cwd=str(tmp_path))
+    rewrite(remote, tmp_path, back=2 if how in ("start", "conflict") else 1)
+    other.write(f"{SESSION}/found.md", note("n-00000001", "zebra plan"))
+    other.write(f"{SESSION}/mine.md", note("n-00000006", "Mine"))
+
+    assert "was rewritten" in other.weave("sync", fails=True)
+    assert "secret.md" not in run_git("ls-tree", "-r", "--name-only", "main", cwd=remote)
+
+
+def test_a_commit_made_during_the_push_goes_out_with_the_next_sync(pair, remote):
+    laptop, _ = pair
+    laptop.fake_git(
+        f'"$REAL" "$@"; code=$?\ncase "$*" in *" push "*) [ -e "{laptop.bin}/done" ] || '
+        f'{{ touch "{laptop.bin}/done"; echo x > during.txt; "$REAL" add during.txt; '
+        '"$REAL" -c user.name=x -c user.email=x@x commit -qm x; };; esac\nexit $code'
+    )
+    laptop.write(f"{SESSION}/more.md", note("n-00000005", "More"))
+    laptop.weave("sync")
+    laptop.weave("sync")
+    assert "during.txt" in run_git("ls-tree", "-r", "--name-only", "main", cwd=remote)
 
 
 def test_a_vault_with_a_history_of_its_own_is_told_to_clone(pair, remote, tmp_path):
@@ -228,13 +278,13 @@ def test_a_vault_with_a_history_of_its_own_is_told_to_clone(pair, remote, tmp_pa
 
 # --- When a sync dies ---
 
-# weave, killed as it moves its n-th file into place.
+# weave, killed as it puts back its n-th file.
 DIES = """
 import os, signal, sys
 left, real = int(sys.argv[1]), os.replace
 def replace(*args, **kwargs):
     global left
-    left -= "weave-move" in str(args[0])
+    left -= ".weave-part" in str(args[0])
     if left < 0:
         os.kill(os.getpid(), signal.SIGKILL)
     return real(*args, **kwargs)
@@ -244,15 +294,11 @@ main(sys.argv[2:])
 """
 
 
-def dies(machine: Machine, after: int, *args: str) -> None:
-    done = subprocess.run([sys.executable, "-c", DIES, str(after), *args], env=machine.env)
-    assert done.returncode == -signal.SIGKILL
-
-
 @pytest.fixture
 def half_moved(pair):
-    """The other machine died with two of six files moved, and it has work of
-    its own. Its files m0 and m1 are new, the rest old."""
+    """The other machine died while git moved its files, and it has work of its
+    own. m0 and m1 are new, m2 is cut off, m3 and gone.md are missing, and the
+    rest is old."""
     laptop, other = pair
     for i in range(6):
         laptop.write(f"{SESSION}/m{i}.md", note(f"n-0000010{i}", f"M{i}") + "\nold\n\nend\n")
@@ -264,10 +310,15 @@ def half_moved(pair):
     (laptop.vault / SESSION / "gone.md").unlink()
     laptop.weave("sync")
     other.write(f"{SESSION}/mine.md", note("n-00000300", "Mine"))
-    dies(other, 2, "sync")
+    show = f'"$REAL" show origin/main:{SESSION}'
+    other.fake_git(
+        f'case "$*" in *"read-tree -m -u"*) cd "{other.vault / SESSION}"\n'
+        f"{show}/m0.md > m0.md; {show}/m1.md > m1.md; {show}/m2.md | head -c 90 > m2.md\n"
+        'rm m3.md gone.md; kill -9 $PPID; exit 1;; esac\nexec "$REAL" "$@"'
+    )
+    assert other.start("sync").wait(timeout=120) == -signal.SIGKILL
+    (other.bin / "git").unlink()
     assert (other.vault / ".git/index.lock").exists()
-    assert "\nnew\n" in (other.vault / SESSION / "m1.md").read_text()
-    assert "\nold\n" in (other.vault / SESSION / "m2.md").read_text()
     return pair
 
 
@@ -282,7 +333,7 @@ def settled(pair) -> None:
         assert machine.git("status", "--porcelain") == ""
     assert laptop.git("rev-parse", "main") == other.git("rev-parse", "main")
     assert not (other.vault / ".git/index.lock").exists()
-    assert not (other.vault / ".git/weave-move").exists()
+    assert other.git("for-each-ref", "refs/weave/moving") == ""
 
 
 def test_a_sync_that_died_is_undone_by_the_next(half_moved):
@@ -290,10 +341,12 @@ def test_a_sync_that_died_is_undone_by_the_next(half_moved):
     settled(half_moved)
 
 
-@pytest.mark.parametrize("after", [0, 1])
+@pytest.mark.parametrize("after", [0, 1, 4])
 def test_a_recovery_that_died_is_taken_up_again(half_moved, after):
-    dies(half_moved[1], after, "sync")
-    half_moved[1].weave("sync")
+    other = half_moved[1]
+    done = subprocess.run([sys.executable, "-c", DIES, str(after), "sync"], env=other.env)
+    assert done.returncode == -signal.SIGKILL
+    other.weave("sync")
     settled(half_moved)
 
 
@@ -318,12 +371,58 @@ def test_a_session_start_undoes_a_dead_sync_too(half_moved, tmp_path):
     settled(half_moved)
 
 
+def test_a_death_that_someone_cleaned_up_by_hand_is_left_alone(half_moved):
+    """They are in the middle of a merge of their own when the next sync runs."""
+    _, other = half_moved
+    (other.vault / ".git/index.lock").unlink()
+    other.write(f"{SESSION}/m0.md", note("n-00000100", "By hand"))
+    other.git("add", "-A")
+    identity = ("-c", "user.name=x", "-c", "user.email=x@x")
+    other.git(*identity, "commit", "-qm", "x")
+    subprocess.run(
+        ["git", *identity, "merge", "-q", "origin/main"], cwd=other.vault, capture_output=True
+    )
+    before = {p.name: p.read_bytes() for p in (other.vault / SESSION).glob("m*.md")}
+
+    assert "not finished" in other.weave("sync", fails=True)
+    assert before == {p.name: p.read_bytes() for p in (other.vault / SESSION).glob("m*.md")}
+
+
 def test_a_lock_that_git_left_is_not_removed(pair):
     _, other = pair
     lock = other.write(".git/index.lock", "")
     other.write(f"{SESSION}/more.md", note("n-00000005", "More"))
     assert "index.lock" in other.weave("sync", fails=True)
     assert lock.exists()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes everywhere")
+def test_a_git_folder_that_is_read_only_gives_a_message(pair):
+    laptop, other = pair
+    laptop.write(f"{SESSION}/more.md", note("n-00000005", "More"))
+    laptop.weave("sync")
+    other.git("fetch", "-q")
+    (other.vault / ".git").chmod(0o555)
+    out = other.weave("sync", fails=True)
+    (other.vault / ".git").chmod(0o755)
+    assert "error:" in out and "Traceback" not in out
+
+
+def test_a_folder_that_becomes_a_link_arrives(pair):
+    laptop, other = pair
+    laptop.write("projects/demo/real/in.txt", "x\n")
+    laptop.write("projects/demo/dir/in.txt", "x\n")
+    laptop.weave("sync")
+    other.weave("sync")
+    shutil.rmtree(laptop.vault / "projects/demo/real")
+    (laptop.vault / "projects/demo/real").symlink_to("dir")
+    laptop.git("add", "-A")
+    laptop.git("-c", "user.name=x", "-c", "user.email=x@x", "commit", "-qm", "x")
+    laptop.weave("sync")
+
+    other.weave("sync")
+    assert (other.vault / "projects/demo/real").is_symlink()
+    assert other.git("status", "--porcelain") == ""
 
 
 # --- When a sync cannot finish ---

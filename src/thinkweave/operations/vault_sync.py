@@ -13,7 +13,8 @@ from thinkweave.core.config import Config
 
 def sync_vault(cfg: Config) -> tuple[vault_git.SyncResult, list[str]]:
     """Sync; what came of it, and one line for each thing to look at: a pulled
-    source that was saved here too, and a repository that is not saved. Raises :class:`~thinkweave.core.vault_git.VaultGitError`."""
+    source that was saved here too, and a repository that is not saved. Raises
+    :class:`~thinkweave.core.vault_git.VaultGitError`."""
     from thinkweave.operations.tasks import merge_task_notes
 
     result = vault_git.sync(cfg, merge_task_notes)

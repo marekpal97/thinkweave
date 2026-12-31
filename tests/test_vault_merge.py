@@ -387,20 +387,91 @@ def test_a_new_note_stays_where_it_was_written(pair, remote):
 
 
 @pytest.mark.parametrize("mover", [0, 1])
-def test_an_edit_follows_a_note_that_the_other_side_moved(pair, mover):
-    pair[0].write(OLD, vault_note("n-0000000a", "Old") + BODY)
+def test_an_edit_of_a_note_that_the_other_side_moved_is_a_conflict(pair, mover):
+    """The mover changed the same line. Neither text gets lost on the printed way."""
+    old = vault_note("n-0000000a", "Old") + BODY
+    pair[0].write(OLD, old)
     pair[0].weave("sync")
     pair[1].weave("sync")
-    pair[mover].write(NEW, (vault_note("n-0000000a", "Old") + BODY).replace("line 1\n", "moved\n"))
     (pair[mover].vault / OLD).unlink()
-    pair[1 - mover].write(OLD, (vault_note("n-0000000a", "Old") + BODY).replace("line 18", "heron"))
-    for machine in (*pair, pair[0]):
-        machine.weave("sync")
+    pair[mover].write(NEW, old.replace("line 1\n", "moved\n"))
+    pair[1 - mover].write(OLD, old.replace("line 1\n", "heron\n"))
+    pair[0].weave("sync")
 
+    out = pair[1].weave("sync", fails=True)
+    assert f"conflict: {OLD} (changed on one side and removed" in out
+    follow(pair[1], out)
+    pair[1].git("add", OLD)
+    pair[1].weave("sync")
+    pair[0].weave("sync")
     for machine in pair:
-        assert not (machine.vault / OLD).exists()
-        merged = (machine.vault / NEW).read_text()
-        assert "moved" in merged and "heron" in merged
+        assert "heron" in (machine.vault / OLD).read_text()
+        assert "moved" in (machine.vault / NEW).read_text()
+
+
+def test_a_note_that_each_side_moved_elsewhere_is_a_conflict(pair, remote):
+    old = vault_note("n-0000000a", "Old") + BODY
+    pair[0].write(OLD, old)
+    pair[0].weave("sync")
+    pair[1].weave("sync")
+    mine = "projects/demo/notes/mine.md"
+    for machine, name in zip(pair, (NEW, mine)):
+        (machine.vault / OLD).unlink()
+        machine.write(name, old)
+    pair[0].weave("sync")
+
+    out = pair[1].weave("sync", fails=True)
+    reason = f"(one note at two places: {mine} here, {NEW} on the remote)"
+    assert f"conflict: {mine} {reason}" in out and f"conflict: {NEW} {reason}" in out
+    follow(pair[1], out)
+    # Git leaves all three paths of an exact move open.
+    pair[1].git("rm", "-q", mine, OLD)
+    pair[1].git("add", NEW)
+    pair[1].weave("sync")
+    assert "mine.md" not in run_git("ls-tree", "-r", "--name-only", "main", cwd=remote)
+
+
+def test_an_edit_never_lands_in_a_note_that_took_the_path(pair, remote):
+    laptop, other = pair
+    laptop.write(OLD, vault_note("n-0000000a", "Old") + BODY)
+    laptop.weave("sync")
+    other.weave("sync")
+    laptop.write(OLD, vault_note("n-0000000b", "New") + BODY)
+    laptop.weave("sync")
+    other.write(OLD, vault_note("n-0000000a", "Old") + BODY.replace("line 9", "heron"))
+
+    out = other.weave("sync", fails=True)
+    assert f"conflict: {OLD} (one side has another note there)" in out
+    assert "heron" not in on_remote(remote, OLD)
+
+
+def test_a_removed_note_stays_removed_when_two_people_resolved_one_conflict(pair, remote):
+    """The two merges cross, so the histories have two merge bases."""
+    laptop, other = pair
+    same, *extra = (f"projects/demo/{name}.md" for name in ("same", "extra-1", "extra-2"))
+    laptop.write(same, vault_note("n-0000000a", "Same"))
+    laptop.weave("sync")
+    other.weave("sync")
+    for n, machine in enumerate(pair):
+        machine.write(same, vault_note("n-0000000a", f"Same {n}"))
+        machine.write(extra[n], vault_note(f"n-0000001{n}", "Extra"))
+        machine.weave("sync", fails=n == 1)
+    (branch,) = [b for b in branches(remote) if b != "main"]
+    laptop.git("fetch", "-q", "origin", branch)
+    identity = ("-c", "user.name=x", "-c", "user.email=x@x")
+    for machine, tip in ((laptop, "FETCH_HEAD"), (other, "origin/main")):
+        subprocess.run(
+            ["git", *identity, "merge", "-q", tip], cwd=machine.vault, capture_output=True
+        )
+        machine.write(same, vault_note("n-0000000a", "Same 0 and 1"))
+        machine.git("add", same)
+        machine.git(*identity, "commit", "-q", "-m", "resolved")
+    for name in extra:
+        (laptop.vault / name).unlink()
+    laptop.weave("sync")
+
+    other.weave("sync")
+    assert not any((other.vault / name).exists() for name in extra)
 
 
 def test_a_file_against_a_folder_is_a_conflict(pair):
@@ -460,32 +531,30 @@ def test_a_source_that_both_saved_is_kept_twice(pair):
     check_sources(pair)
 
 
-def test_a_merge_by_hand_leaves_only_the_conflict_to_the_person(pair):
-    """The sync settles the source and the moved note that git left open."""
+def test_a_merge_by_hand_overwrites_nobody(pair):
+    """An open session writes on while someone resolves a conflict, and that
+    person also works on a task note that git left with markers."""
     laptop, other = pair
-    laptop.write(OLD, vault_note("n-0000000a", "Old") + BODY)
     laptop.write("projects/demo/same.md", vault_note("n-0000000c", "Same"))
+    laptop.write(TASK, task(A))
     laptop.weave("sync")
     other.weave("sync")
-    (laptop.vault / OLD).unlink()
-    laptop.write(NEW, (vault_note("n-0000000a", "Old") + BODY).replace("line 1\n", "moved\n"))
-    other.write(OLD, (vault_note("n-0000000a", "Old") + BODY).replace("line 18", "heron"))
-    for machine, n in ((laptop, "1"), (other, "2")):
+    for machine, n, added in ((laptop, "1", B), (other, "2", C)):
         save_source(machine, f"src-0000000{n}")
         machine.write("projects/demo/same.md", vault_note("n-0000000c", f"Same {n}"))
+        machine.write(TASK, task(A, added))
     laptop.weave("sync")
-
-    out = other.weave("sync", fails=True)
-    assert re.findall("conflict: (\\S+)", out) == ["projects/demo/same.md"]
-    follow(other, out)
+    follow(other, other.weave("sync", fails=True))
     other.write("projects/demo/same.md", vault_note("n-0000000c", "Same 1 and 2"))
     other.git("add", "projects/demo/same.md")
-    other.weave("sync")
-    laptop.weave("sync")
+    reads, note = other.vault / SESSION / "reads-2.md", other.vault / TASK
+    for path in (reads, note):
+        path.write_text(path.read_text() + "heron\n")
 
-    check_sources(pair)
-    merged = (laptop.vault / NEW).read_text()
-    assert "moved" in merged and "heron" in merged and not (laptop.vault / OLD).exists()
+    out = other.weave("sync", fails=True)
+    assert "not finished" in out and SOURCE in out and TASK in out
+    for path in (reads, note):
+        assert path.read_text().endswith("heron\n")
 
 
 # --- The index after a pull ---
