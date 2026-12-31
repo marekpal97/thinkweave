@@ -89,7 +89,8 @@ _DISPATCH = {
     # ── Agent-Bash entries ────────────────────────────────────────────
     # The narrow subcommands in-session agents / dream workers call
     # from a Bash tool mid-flow (everything else agents reach via MCP):
-    # `weave start`, `weave extract`, `weave reject`, `weave wrap-finalize`, `weave sync`, `weave hubs apply-linkage`, `weave landing --doc`,
+    # `weave start`, `weave extract`, `weave reject`, `weave wrap-finalize`,
+    # `weave sync`, `weave hubs apply-linkage`, `weave landing --doc`,
     # `weave judge --rejudge/--drain`, `weave health --json`, `weave learn
     # check/probe`, `weave explain locate/check` (retrieval is the skills'
     # job, and MCP calls already land in context_served).

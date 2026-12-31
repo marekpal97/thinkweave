@@ -291,7 +291,7 @@ harnesses() {
   : "${LIVE_VAULT:?}" "${LIVE_WEAVE:?}"
   [ $# -gt 0 ] || set -- claude codex pi opencode
   setup_vault || { row FAIL "the check could not be set up"; return; }
-  mkdir -p "$SANDBOX"; _pane_env; harness_project
+  _pane_env; harness_project
   git clone -q "$REMOTE" "$ROOT/other/vault" && weave_on other index >/dev/null
   _workspace weave-check || { row FAIL "herdr opened no workspace"; return; }
   local kind name animal args prompt finish_with ended

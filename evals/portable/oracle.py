@@ -63,9 +63,10 @@ def sessions(vault: Path) -> list[Session]:
 
 
 def container(vault: Path, harness: str, prompt: str, known: str, other_key: str) -> list[Row]:
-    found = {s.key == other_key: s for s in sessions(vault)}
-    if len(sessions(vault)) != 2 or len(found) != 2:
-        return [(False, f"two sessions are in the vault: {[s.key for s in sessions(vault)]}")]
+    both = sessions(vault)
+    found = {s.key == other_key: s for s in both}
+    if len(both) != 2 or len(found) != 2:
+        return [(False, f"two sessions are in the vault: {[s.key for s in both]}")]
     here, there = found[True], found[False]
     papers = [p for p in vault.glob("sources/**/*.md") if "2210.03629" in field(p, "url")]
     begin, end = max(here.span()[0], there.span()[0]), min(here.span()[1], there.span()[1])
