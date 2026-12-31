@@ -26,6 +26,7 @@ retrieval-free sessions.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -66,14 +67,22 @@ def session_state_dir(weave_dir: Path, session_id: str) -> Path:
     return weave_dir / "buffer" / ".state" / session_id
 
 
+def started_path(weave_dir: Path, session_id: str) -> Path:
+    """Marks a session that ``weave start`` opened and nothing closed yet."""
+    return weave_dir / "buffer" / ".started" / session_id
+
+
 def clear_session_state(weave_dir: Path, session_id: str) -> None:
-    """Drop a session's scratch dir. Best-effort — never blocks the caller.
+    """Drop a session's scratch dir, and its mark as an open session.
+    Best-effort — never blocks the caller.
 
     Receipts are only meaningful while the buffer they guard is live, so
     leaving them behind would grow ``.weave/buffer`` without bound, one
     directory per session, forever.
     """
     shutil.rmtree(session_state_dir(weave_dir, session_id), ignore_errors=True)
+    with contextlib.suppress(OSError):
+        started_path(weave_dir, session_id).unlink()
 
 
 def append_event(
@@ -141,16 +150,27 @@ def _model_path(weave_dir: Path, session_id: str) -> Path:
     return weave_dir / "buffer" / ".models" / session_id
 
 
-def _append_unique_lines(path: Path, lines: list[str]) -> None:
-    """Append archive rows idempotently after a partial prior attempt.
+def opened_here(weave_dir: Path, session_id: str) -> bool:
+    """Whether this machine holds any local trace of the session."""
+    return bool(session_id) and any(
+        path.exists() for path in (
+            buffer_path(weave_dir, session_id), session_state_dir(weave_dir, session_id),
+            _model_path(weave_dir, session_id),
+        )
+    )
+
+
+def _append_unique_lines(path: Path, lines: list[str]) -> int:
+    """Append archive rows idempotently after a partial prior attempt; the
+    number of rows appended.
 
     Reads the destination in full to do it. Session archives are bounded by
     one session's events, so the set costs about what the append does.
     """
     if not lines:
-        return
+        return 0
     seen = (
-        set(path.read_text(encoding="utf-8").splitlines())
+        set(path.read_text(encoding="utf-8").split("\n"))
         if path.exists()
         else set()
     )
@@ -158,6 +178,7 @@ def _append_unique_lines(path: Path, lines: list[str]) -> None:
     if pending:
         with open(path, "a", encoding="utf-8") as f:
             f.write("\n".join(pending) + "\n")
+    return len(pending)
 
 
 def cleanup_buffer(weave_dir: Path, session_id: str) -> None:
@@ -167,16 +188,21 @@ def cleanup_buffer(weave_dir: Path, session_id: str) -> None:
     clear_session_state(weave_dir, session_id)
 
 
-def _partition_buffer(buf_file: Path) -> tuple[list[str], list[str]]:
+def _partition_buffer(
+    buf_file: Path, *, whole_lines: bool = False
+) -> tuple[list[str], list[str]]:
     """Split a live buffer into ``(action_lines, retrieval_lines)``.
 
     Malformed lines stay in the action catch-all, so nothing a hook wrote is
-    ever dropped on the floor by the archive step.
+    ever dropped on the floor by the archive step. ``whole_lines`` leaves out a
+    last line that is still being written.
     """
     action_lines: list[str] = []
     retrieval_lines: list[str] = []
     with open(buf_file, encoding="utf-8") as f:
         for line in f:
+            if whole_lines and not line.endswith("\n"):
+                break
             line = line.rstrip("\n")
             if not line:
                 continue
@@ -192,7 +218,9 @@ def _partition_buffer(buf_file: Path) -> tuple[list[str], list[str]]:
     return action_lines, retrieval_lines
 
 
-def mirror_buffer_events(weave_dir: Path, session_id: str, session_dir: Path) -> int:
+def mirror_buffer_events(
+    weave_dir: Path, session_id: str, session_dir: Path, *, retrieval: bool = False
+) -> int:
     """Copy the buffer's action/prompt lines into ``events.jsonl`` — buffer kept.
 
     The per-turn Stop hook's fold (``handler._fold_processed_session``) uses
@@ -206,24 +234,37 @@ def mirror_buffer_events(weave_dir: Path, session_id: str, session_dir: Path) ->
 
     Retrieval/startup/decision lines are not mirrored — ``retrieval_log.jsonl`` is
     projected into ``context_served`` at index time and stays an archive-time
-    artefact. Returns the number of lines appended.
+    artefact. A sync passes ``retrieval`` to copy them too: what leaves this
+    machine before the wrap must hold the whole ledger. A line that is still
+    being written waits for the next copy. Returns the number of lines appended.
     """
     buf_file = buffer_path(weave_dir, session_id)
     if not buf_file.exists():
         return 0
-    action_lines, _retrieval = _partition_buffer(buf_file)
-    if not action_lines:
-        return 0
-    events_dest = archived_events_path(session_dir)
-    seen = (
-        set(events_dest.read_text(encoding="utf-8").splitlines())
-        if events_dest.exists()
-        else set()
-    )
-    pending = [line for line in action_lines if line not in seen]
+    action_lines, retrieval_lines = _partition_buffer(buf_file, whole_lines=True)
     session_dir.mkdir(parents=True, exist_ok=True)
-    _append_unique_lines(events_dest, pending)
-    return len(pending)
+    copied = _append_unique_lines(archived_events_path(session_dir), action_lines)
+    if retrieval:
+        copied += _append_unique_lines(session_dir / "retrieval_log.jsonl", retrieval_lines)
+    return copied
+
+
+def mirror_live_buffers(weave_dir: Path, folders: dict[str, Path]) -> None:
+    """Copy both kinds of lines of every live buffer that grew since the last
+    copy into its session's folder. ``folders`` maps a session to its folder."""
+    for buf_file in (weave_dir / "buffer").glob("*.jsonl"):
+        session_id = buf_file.stem
+        session_dir = folders.get(session_id)
+        if session_dir is None or not (session_dir / "session.md").exists():
+            continue
+        mark = session_state_dir(weave_dir, session_id) / "mirrored"
+        with contextlib.suppress(FileNotFoundError):  # a wrap retired it meanwhile
+            size = str(buf_file.stat().st_size)
+            if mark.exists() and mark.read_text(encoding="utf-8") == size:
+                continue
+            mirror_buffer_events(weave_dir, session_id, session_dir, retrieval=True)
+            mark.parent.mkdir(parents=True, exist_ok=True)
+            mark.write_text(size, encoding="utf-8")
 
 
 def archive_buffer(weave_dir: Path, session_id: str, session_dir: Path) -> None:

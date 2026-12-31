@@ -211,6 +211,26 @@ def test_write_user_config_overwrites_existing(
     assert data == {"vault_root": str(tmp_path / "v2")}
 
 
+def test_write_user_config_keeps_the_other_keys(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    write_user_config(tmp_path / "v1")
+    path = user_config_path()
+    others = _toml_line("rsi_rail", tmp_path / "rail") + _toml_line(
+        "weave_dir", tmp_path / "state"
+    )
+    path.write_text(path.read_text(encoding="utf-8") + others, encoding="utf-8")
+
+    write_user_config(tmp_path / "v2")
+
+    assert tomllib.loads(path.read_text(encoding="utf-8")) == {
+        "vault_root": str(tmp_path / "v2"),
+        "rsi_rail": str(tmp_path / "rail"),
+        "weave_dir": str(tmp_path / "state"),
+    }
+
+
 @pytest.mark.parametrize(
     "raw",
     [
@@ -845,6 +865,24 @@ def test_weave_dir_env_override_without_toml(
 
     cfg = load_config()
     assert cfg.weave_dir == env_weave_dir
+
+
+def test_weave_dir_user_scope_wins_over_the_vault_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """A vault cloned from another machine carries that machine's weave_dir;
+    this machine's own file wins over it, and the env var over both."""
+    user_path = _isolate_user_config(monkeypatch, tmp_path)
+    monkeypatch.delenv("THINKWEAVE_WEAVE_DIR", raising=False)
+    vault = _vault_with_toml(tmp_path, _toml_line("weave_dir", tmp_path / "theirs"))
+    monkeypatch.setenv("THINKWEAVE_VAULT", str(vault))
+    user_path.parent.mkdir(parents=True)
+    user_path.write_text(_toml_line("weave_dir", tmp_path / "mine"), encoding="utf-8")
+
+    assert load_config().weave_dir == tmp_path / "mine"
+
+    monkeypatch.setenv("THINKWEAVE_WEAVE_DIR", str(tmp_path / "env"))
+    assert load_config().weave_dir == tmp_path / "env"
 
 
 # ---------------------------------------------------------------------------

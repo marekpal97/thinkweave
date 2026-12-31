@@ -12,8 +12,8 @@ Exit 0 = protocol success. Persistence failures use the visible
 SessionStart: Injects structured project context (open tasks, recent
   sessions, backlog, decisions, themes) sized to stay inside the harness's
   inline ``additionalContext`` cap, so Claude wakes up oriented with the
-  whole payload in its context. Never blocks the harness; failures remain
-  visible.
+  whole payload in its context. A vault in git is pulled first, within a
+  time limit. Never blocks the harness; failures remain visible.
 UserPromptSubmit: Captures every user prompt as a structured "prompt"
   event in the JSONL buffer. Promotes user prompts into a first-class
   primitive (`Prompt`) — replaces the heuristic `probe`-tag flow.
@@ -662,17 +662,6 @@ def _subagent_session_id(hook_input: dict) -> str:
     return session_id
 
 
-# Blocks the harness delivers through the prompt channel without the user
-# typing them, such as Claude Code's background-task completion notices.
-_INJECTED = re.compile(r"\s*(<(task-notification|system-reminder)>.*?</\2>\s*)+", re.S)
-
-
-def _harness_injected(text: str) -> bool:
-    """Whether the prompt is only harness-injected blocks, which no reader of
-    "what the user asked" should see as the user's words."""
-    return bool(_INJECTED.fullmatch(text))
-
-
 def _handle_user_prompt_submit(hook_input: dict) -> None:
     """UserPromptSubmit: append a structured prompt event to the JSONL buffer.
 
@@ -686,13 +675,15 @@ def _handle_user_prompt_submit(hook_input: dict) -> None:
     older heuristic ``probe`` tag flow. Never blocks the harness; persistence
     failures use its visible diagnostic channel.
     """
+    from thinkweave.core.events import harness_injected
+
     started = _hook_started()
     try:
         cfg = _load_config()
 
         session_id = hook_input.get("session_id") or _env_session_id()
         prompt_text = hook_input.get("prompt", hook_input.get("user_prompt", ""))
-        if not session_id or not prompt_text or _harness_injected(prompt_text):
+        if not session_id or not prompt_text or harness_injected(prompt_text):
             _output()
             return
 
@@ -794,27 +785,21 @@ def _record_base(cfg, session_id: str, now: str, cwd: str, *, model: str = "") -
     fixed mid-session still stamps the session's round. ``model`` is the
     hook input's, else the one an earlier hook of this session reported.
     """
-    from thinkweave.core import manifest
-    from thinkweave.operations.tasks import head_sha
+    from thinkweave.operations.sessions import provenance
 
     state = session_state_dir(cfg.weave_dir, session_id)
     marker = state / "base"
     if marker.exists():
         return
-    stamp = manifest.collect(
-        cfg, _harness_id(), model=model or session_model(cfg.weave_dir, session_id), cwd=cwd,
+    events = provenance(
+        cfg, session_id, _harness_id(), ts=now, cwd=cwd,
+        model=model or session_model(cfg.weave_dir, session_id),
     )
     state.mkdir(parents=True, exist_ok=True)
     if not _claim_once(marker):
         return
-    sha = head_sha(cwd)
-    if sha:
-        _buffer_event(cfg.weave_dir, session_id, {
-            "ts": now, "type": "base", "session_id": session_id, "hash": sha,
-        })
-    _buffer_event(cfg.weave_dir, session_id, {
-        "ts": now, "type": "manifest", "session_id": session_id, "manifest": stamp,
-    })
+    for event in events:
+        _buffer_event(cfg.weave_dir, session_id, event)
 
 
 def _bind_dispatched_session(
@@ -1217,8 +1202,8 @@ def _ensure_session(
     if not session_id:
         return
 
-    from thinkweave.core.schemas import NoteType
     from thinkweave.core.vault import VaultManager
+    from thinkweave.operations.sessions import create_session_note
 
     vm = VaultManager(config=cfg)
     vm.ensure_dirs()
@@ -1230,25 +1215,16 @@ def _ensure_session(
     if _find_session_note(vm, session_id, project):
         return
 
-    extra_fm: dict = {
-        "source_session": session_id,
-        "harness": _harness_id(),
-    }
-    model = str(hook_input.get("model") or "") or session_model(
-        cfg.weave_dir, session_id
-    )
-    if model:
-        extra_fm["model"] = model
-    # #180: stamp the compaction-segment chain key so the wrap verdict
-    # join can resolve sibling segments of the same logical session.
-    logical = _logical_session_key(hook_input)
-    if logical:
-        extra_fm["logical_session"] = logical
-    session_path = vm.create_note(
-        NoteType.SESSION,
-        f"Session {datetime.now().strftime('%Y-%m-%d %H:%M')}",
-        project=project,
-        extra_frontmatter=extra_fm,
+    session_path = create_session_note(
+        vm,
+        project,
+        source_session=session_id,
+        harness=_harness_id(),
+        model=str(hook_input.get("model") or "")
+        or session_model(cfg.weave_dir, session_id),
+        # #180: stamp the compaction-segment chain key so the wrap verdict
+        # join can resolve sibling segments of the same logical session.
+        logical_session=_logical_session_key(hook_input),
     )
 
     # Index once so MCP tools (weave_search) can find this session mid-conversation
@@ -2186,11 +2162,38 @@ def _spill_notice(payload_chars: int, cap: int | None) -> str:
     )
 
 
+#: Longest wait for the pull of a vault in git, on a harness that waits longer.
+_PULL_SECONDS = 8.0
+#: Kept back from a harness budget for building the context after the pull.
+_CONTEXT_SECONDS = 1.0
+
+
+def _pull_vault(cfg, started: float) -> None:
+    """Bring a vault in git up to date before the context is built from it. A
+    pull that fails or does not fit costs the session nothing but its limit: the
+    log says why, and the next sync takes it up."""
+    from thinkweave.core import vault_git
+
+    if not vault_git.is_git_vault(cfg.vault_root):
+        return
+    try:
+        limit = _PULL_SECONDS
+        left = _hook_budget_remaining("SessionStart", started)
+        if left is not None:
+            limit = min(limit, left - _CONTEXT_SECONDS)
+        reason = vault_git.pull(cfg, limit)
+    except Exception as e:
+        reason = str(e)
+    if reason:
+        _log_info("session_start", f"the vault was not pulled: {reason}")
+
+
 def _handle_session_start(hook_input: dict) -> None:
     """SessionStart: inject structured project context before the first user turn.
 
     Emits a ``hookSpecificOutput.additionalContext`` payload built by
-    ``thinkweave.retrieval.context.build_project_context``, budgeted to land
+    ``thinkweave.operations.sessions.startup_context``, which ``weave start``
+    calls too, budgeted to land
     inside the firing harness's inline cap (``HarnessProfile
     .additional_context_cap_chars``) with the guard's share left over — above
     that cap a harness files the context and shows a preview instead. Never
@@ -2220,14 +2223,9 @@ def _handle_session_start(hook_input: dict) -> None:
     signal than one that fetched the note mid-session).
     """
     try:
-        from thinkweave.retrieval.context import (
-            CHARS_PER_TOKEN,
-            build_project_context,
-            serving_plan,
-        )
+        from thinkweave.operations.sessions import startup_context
 
-        from thinkweave.operations.retrieval_log import parse_returned_ids
-
+        started = _hook_started()
         cfg = _load_config()
         profile = _firing_profile()
         session_id = hook_input.get("session_id") or _env_session_id()
@@ -2266,36 +2264,17 @@ def _handle_session_start(hook_input: dict) -> None:
             )
             return
 
+        _pull_vault(cfg, started)
         project = detect_project(hook_input.get("cwd", ""))
-        # The budget comes from the harness's own inline cap, less the room
-        # the memory-seam guard needs at the front of the payload: above the
-        # cap the harness files the context and shows a preview, and a
-        # preview is not context the model has. ``[context.startup]`` may set
-        # the sections and the budget instead (#352); unset, both are the
-        # module defaults.
-        plan = serving_plan(cfg)
         # The inline cap in force: min([hooks] additional_context_cap_chars,
         # the profile's measured cap) — a knob can shrink the payload, never
-        # push it past what the harness puts in context (dec-4f158b58).
+        # push it past what the harness puts in context (dec-4f158b58). Above
+        # the cap the harness files the context and shows a preview, and a
+        # preview is not context the model has.
         cap = _effective_hooks(
             cfg, profile.hook_budget_ms, profile.additional_context_cap_chars
         ).cap_chars
-        budget_chars = plan.startup_budget_chars(cap)
-        payload = build_project_context(
-            cfg,
-            project,
-            sections=plan.startup_sections(),
-            budget_tokens=max(budget_chars // CHARS_PER_TOKEN, 1),
-            omit_empty=True,
-        )
 
-        # Served note ids — computed once, reused for the RLVR startup event
-        # AND the memory-seam guard. (Parsed from the payload *before* the
-        # guard is prepended, so the guard's own [[twin]] wikilinks — which
-        # reference already-served notes — don't double-count.)
-        served_ids = parse_returned_ids(payload)
-
-        disposition = "served_full"
         prior_ids: set[str] = set()
         prior_deliveries: set[str] = set()
         if session_id:
@@ -2308,29 +2287,13 @@ def _handle_session_start(hook_input: dict) -> None:
             except Exception as e:
                 _log_error("session_start_chain", e)
 
-        # Memory-seam serving lens — NOT a whole-seam dump. Cross-matches the
-        # served notes against the flagged-twin index and injects a small
-        # guard ONLY when a note in this session's context is the twin of a
-        # durable CC memory flagged stale/diverged. Empty string = inject
-        # nothing (the common case). Best-effort; never blocks the payload.
-        # Runs on everything the session relies on — the ids delivered now
-        # UNION this session's own prior serves. Computed on the replay path
-        # too: a correctness interrupt outweighs the skip's no-op purity.
-        try:
-            from thinkweave.synthesis.memory_seam import session_guard_section
-
-            guard = session_guard_section(
-                cfg, sorted(set(served_ids) | prior_ids)
-            )
-        except Exception as e:
-            _log_error("session_start_seam", e)
-            guard = ""
-
-        # Guard rides at the TOP — it's a correctness interrupt on notes the
-        # model is about to rely on, so it must be seen before the context.
-        full = f"{guard}\n{payload}" if guard else payload
-        if not payload.strip() and not guard:
-            full = ""
+        # The guard covers everything the session relies on — the ids served
+        # now UNION this session's own prior serves. Computed on the replay
+        # path too: a correctness interrupt outweighs the skip's no-op purity.
+        startup = startup_context(cfg, project, cap, prior_ids=prior_ids)
+        guard, full = startup.guard, startup.text
+        if startup.guard_error:
+            _log_error("session_start_seam", startup.guard_error)
 
         # Record the startup event regardless of whether we emit the payload —
         # an empty payload (cold vault) is itself a fact the RLVR row should
@@ -2339,19 +2302,7 @@ def _handle_session_start(hook_input: dict) -> None:
         replayed = False
         try:
             if session_id:
-                event = {
-                    "ts": datetime.now(timezone.utc).isoformat(),
-                    "type": "startup",
-                    "returned_ids": served_ids,
-                    # Rough token estimate — matches the SessionStart budget
-                    # math (CHARS_PER_TOKEN ≈ 4 in retrieval/context.py).
-                    "token_est": len(payload) // 4,
-                    "disposition": disposition,
-                    # The payload budget in force, in chars (#353).
-                    "cap": budget_chars,
-                    # Chars written to additional context: payload + guard.
-                    "bytes": len(full),
-                }
+                event = startup.event
                 if lifecycle:
                     event["lifecycle"] = lifecycle
                 # Which harness served it. The indexer projects this to its
@@ -2373,7 +2324,7 @@ def _handle_session_start(hook_input: dict) -> None:
                     session_id,
                     lifecycle,
                     hashlib.sha256(
-                        "\n".join(sorted(served_ids)).encode("utf-8")
+                        "\n".join(sorted(event["returned_ids"])).encode("utf-8")
                     ).hexdigest()[:16],
                 )
                 event["delivery_id"] = delivery_id

@@ -200,6 +200,8 @@ class EmbeddingSearch:
         *,
         project: str = "",
         note_type: str | list[str] = "",
+        since: str = "",
+        until: str = "",
     ) -> list[tuple[str, float]]:
         """Semantic search: embed query, then cosine similarity over cached embeddings.
 
@@ -208,6 +210,7 @@ class EmbeddingSearch:
             limit: Max results.
             project: Optional project filter — only notes from this project.
             note_type: Optional type filter — string or list of types.
+            since / until: Optional date window, as ISO dates.
 
         Returns list of (note_id, similarity_score) sorted by score descending.
         Filtered by joining against the main index; requires ``index.db`` to exist.
@@ -225,7 +228,7 @@ class EmbeddingSearch:
 
         # Build the set of allowed note_ids if filters are requested
         allowed: set[str] | None = None
-        if project or note_type:
+        if project or note_type or since or until:
             import sqlite3
 
             type_list: list[str]
@@ -243,6 +246,12 @@ class EmbeddingSearch:
                 placeholders = ",".join("?" for _ in type_list)
                 conds.append(f"type IN ({placeholders})")
                 params.extend(type_list)
+            if since:
+                conds.append("date >= ?")
+                params.append(since)
+            if until:
+                conds.append("date <= ?")
+                params.append(until)
             where = " AND ".join(conds)
 
             try:

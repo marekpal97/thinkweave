@@ -63,8 +63,15 @@ CONTEXT_EMITTING_EVENTS = ("SessionStart", "UserPromptSubmit")
 def _repo_root() -> Path:
     """The absolute repo root — what ``${CLAUDE_PLUGIN_ROOT}`` means on the
     machine route. Always derived from the real checkout (parent of the
-    canonical ``hooks/`` dir), never from the content-source override."""
-    return _canonical_hooks_path().parent.parent
+    canonical ``hooks/`` dir), never from the content-source override. An
+    installed copy holds the definitions but not the launcher they call."""
+    root = _canonical_hooks_path().parent.parent
+    if not (root / "bin" / "weave-hook-launch").is_file():
+        raise FileNotFoundError(
+            f"no hook launcher at {root / 'bin'}: hooks must be installed from a "
+            "thinkweave repo checkout (plugin or dev clone)."
+        )
+    return root
 
 
 def _localize_command(command: str, root: Path) -> str:

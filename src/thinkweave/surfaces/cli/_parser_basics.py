@@ -8,6 +8,8 @@ shared ``sub = parser.add_subparsers(dest='command')`` so the
 
 from __future__ import annotations
 
+from datetime import date
+
 from thinkweave.core.harness import PROFILES
 from thinkweave.core.schemas import LINKABLE_EDGE_TYPES, NoteType
 from thinkweave.core.task_contract import TASK_GRAINS
@@ -33,6 +35,20 @@ def _add_harness_flag(*parsers) -> None:
         )
 
 
+def iso_date(value: str) -> str:
+    """An argparse type; its name is what the error message shows."""
+    return date.fromisoformat(value).isoformat() if value else ""
+
+
+def _add_session_flag(*parsers) -> None:
+    """For the reads that are logged to a session."""
+    for p in parsers:
+        p.add_argument(
+            "--session", default="",
+            help="Session this read is logged to (default: the one that is open here)",
+        )
+
+
 def add_note_subparsers(sub) -> None:
     p_add = sub.add_parser("add", help="Create a new note")
     p_add.add_argument("title", help="Note title")
@@ -51,6 +67,19 @@ def add_note_subparsers(sub) -> None:
             "instead of sources/<bucket>/<author>/<slug>/source.md."
         ),
     )
+    p_add.add_argument(
+        "--frontmatter-json", default="",
+        help=(
+            "Path to a JSON object of extra frontmatter ('-' reads stdin). Carries "
+            "lists and texts with commas as they are; -f tokens win on key collision."
+        ),
+    )
+
+    p_reject = sub.add_parser(
+        "reject", help="Mark a note as rejected by the owner, with the reason; the note stays"
+    )
+    p_reject.add_argument("note_id")
+    p_reject.add_argument("--reason", required=True, help="The owner's reason, word for word")
 
     p_search = sub.add_parser("search", help="Search the vault")
     p_search.add_argument("query", nargs="?", default="")
@@ -58,6 +87,8 @@ def add_note_subparsers(sub) -> None:
     p_search.add_argument("--project", "-p", default="")
     p_search.add_argument("--tags", default="", help="Comma-separated tags")
     p_search.add_argument("--limit", "-n", type=int, default=10)
+    p_search.add_argument("--since", type=iso_date, default="", help="Earliest ISO date (YYYY-MM-DD)")
+    p_search.add_argument("--until", type=iso_date, default="", help="Latest ISO date, included")
     p_search.add_argument("--concept", "-c", default="", help="Search by concept (comma-separated for multi)")
     p_search.add_argument(
         "--match-mode", default="any", choices=["any", "all"],
@@ -113,6 +144,8 @@ def add_note_subparsers(sub) -> None:
     p_context.add_argument("--query", "-q", default="")
     p_context.add_argument("--concepts", default="", help="Comma-separated concepts for concept-based retrieval")
     p_context.add_argument("--limit", "-n", type=int, default=5)
+
+    _add_session_flag(p_search, p_show, p_graph, p_context)
 
     p_backlog = sub.add_parser("backlog", help="List notes tagged 'todo'")
     p_backlog.add_argument("--project", "-p", default="", help="Filter by project")
@@ -660,6 +693,55 @@ def add_admin_subparsers(sub) -> None:
 
     sub.add_parser("init", help="Initialize a new vault")
 
+    p_start = sub.add_parser(
+        "start",
+        help=(
+            "Start a session without hooks: sync the vault, open a session, and "
+            "print its id and the startup context. Later reads are logged to it."
+        ),
+    )
+    p_start.add_argument("--project", "-p", default="", help="Default: from the working folder")
+    # Not --harness's own dest: that one accepts registered harnesses only.
+    p_start.add_argument(
+        "--harness", dest="product", default="",
+        help="The product this session runs in, when weave cannot tell",
+    )
+    p_start.add_argument("--model", default="", help="The model this session runs on")
+
+    p_extract = sub.add_parser(
+        "extract",
+        help=(
+            "Write a session's summary, insights and decisions: weave_extract "
+            "for an agent without the MCP server. `weave wrap-finalize` comes next."
+        ),
+    )
+    p_extract.add_argument(
+        "payload",
+        help=(
+            "Path to a JSON object with the fields of weave_extract: summary, "
+            "insights, decisions, plan_path, plan_summary ('-' reads stdin)"
+        ),
+    )
+    p_extract.add_argument("--session", "-s", default="", help="Default: the open session")
+    p_extract.add_argument("--project", "-p", default="", help="Default: the session's own")
+    p_extract.add_argument(
+        "--force", action="store_true",
+        help="Write again a session that is processed already; replaces its notes",
+    )
+
+    p_sync = sub.add_parser(
+        "sync",
+        help=(
+            "Commit the vault, merge the remote's changes and push. "
+            "`weave sync setup` puts the vault in git first."
+        ),
+    )
+    sync_sub = p_sync.add_subparsers(dest="sync_action")
+    p_sync_setup = sync_sub.add_parser(
+        "setup", help="Make the vault a git repository; commits nothing."
+    )
+    p_sync_setup.add_argument("--remote", default="", help="URL of the remote to sync with.")
+
     p_prune_orphans = sub.add_parser(
         "prune-orphans",
         help="Delete empty/abandoned session folders (no derived notes, no events, no commits)",
@@ -703,7 +785,7 @@ def add_admin_subparsers(sub) -> None:
     )
     p_wrap_finalize.add_argument(
         "--project", "-p", default="",
-        help="Project (defaults to THINKWEAVE_PROJECT)",
+        help="Project (defaults to THINKWEAVE_PROJECT, then to the session's own)",
     )
     p_wrap_finalize.add_argument(
         "--json", action="store_true",
@@ -728,11 +810,20 @@ def add_admin_subparsers(sub) -> None:
             "JSON list of prompt verdicts composed by the wrap LLM: "
             '[{"prompt": "<text or prefix>", "register": '
             '"correction"|"confirmation"|"probe", "about": "<referent '
-            'clause>"}, ...]. Matched against the session\'s captured '
+            'clause>", "note": "<id of the note it is about, if any>"}, ...]. Matched against the session\'s captured '
             "prompt events; feedback registers append frozen-shape "
             "feedback events, probe appends probe classification events "
             "(idempotent). about grounds the verdict in session context "
             "for downstream consumers."
+        ),
+    )
+    p_wrap_finalize.add_argument(
+        "--prompts", default="",
+        help=(
+            "Path to the user's prompts, word for word, for a session without "
+            "hooks whose transcript is not on this machine ('-' reads stdin). JSON: "
+            '{"request": "<what a coordinator handed over>", "prompts": ["<text>", ...]}. '
+            "The request alone is also of use beside a transcript."
         ),
     )
     p_wrap_finalize.add_argument(
@@ -960,6 +1051,7 @@ def add_admin_subparsers(sub) -> None:
     skill_sub.add_parser("list", help="List all skills with their frontmatter")
     p_skill_show = skill_sub.add_parser("show", help="Show a skill's frontmatter + head")
     p_skill_show.add_argument("name", help="Skill name (without .md)")
+    p_skill_show.add_argument("--full", action="store_true", help="Print the whole text")
 
     p_landing = sub.add_parser("landing", help="Generate landing documents")
     p_landing.add_argument(

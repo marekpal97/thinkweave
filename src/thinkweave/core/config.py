@@ -1056,10 +1056,9 @@ def write_user_config(vault_root: Path) -> None:
     """Atomically persist ``vault_root`` to the user-scope config file
     (via :func:`thinkweave.core.fswrite.atomic_write_text`).
 
-    The file shape is intentionally minimal — one key — because the
-    vault-internal ``config.toml`` (tier 3, at ``vault/config/config.toml``)
-    remains the home for embedding / edge / dream fields. This tier only
-    ever sets the path.
+    Only that key is replaced: the file also holds the machine's ``rsi_rail``
+    and ``weave_dir``. Embedding / edge / dream fields stay in the
+    vault-internal ``config.toml`` (tier 3, at ``vault/config/config.toml``).
     """
     # The value MUST be escaped, not interpolated. A Windows vault root
     # (``C:\\Users\\me\\vault``) dropped raw into a TOML *basic* string reads
@@ -1071,7 +1070,10 @@ def write_user_config(vault_root: Path) -> None:
     # keeps a non-BMP character (an emoji in a vault path) as a literal rather
     # than a surrogate pair, which TOML rejects as not a Unicode scalar value.
     payload = f"vault_root = {json.dumps(str(vault_root), ensure_ascii=False)}\n"
-    atomic_write_text(user_config_path(), payload)
+    path = user_config_path()
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True) if path.exists() else []
+    kept = "".join(line for line in lines if not re.match(r"\s*vault_root\s*=", line))
+    atomic_write_text(path, payload + kept)
 
 
 def is_vault_initialized(cfg: Config) -> bool:
@@ -1092,7 +1094,8 @@ def is_vault_initialized(cfg: Config) -> bool:
 
 
 def _load_user_config() -> dict:
-    """Read the user-scope config document (``vault_root``, ``rsi_rail``).
+    """Read the user-scope config document (``vault_root``, ``rsi_rail``,
+    ``weave_dir``).
 
     A missing file is the normal case and yields ``{}``. A file that does
     not parse raises with its path: it may name the policy repo, so a
@@ -1192,7 +1195,7 @@ def load_config() -> Config:
     # fallback (rename → thinkweave, 2026-06-13); drop once shells are updated.
     vault_env = os.environ.get("THINKWEAVE_VAULT") or os.environ.get("PERSONAL_MEM_VAULT")
     # Tier 2: user-scope TOML (~/.config/thinkweave/config.toml).
-    # Only sets vault_root; embedding/edge/dream fields stay owned
+    # Sets the machine's paths; embedding/edge/dream fields stay owned
     # by the vault-internal config at tier 3.
     user_cfg = _load_user_config()
     user_vault = (
@@ -1237,9 +1240,11 @@ def load_config() -> Config:
     project_env = os.environ.get("THINKWEAVE_PROJECT") or os.environ.get("PERSONAL_MEM_PROJECT")
     if project_env:
         cfg.default_project = project_env
-    weave_dir_env = os.environ.get("THINKWEAVE_WEAVE_DIR")
-    if weave_dir_env:
-        cfg.weave_dir_override = _resolve_weave_dir_value(weave_dir_env, cfg.vault_root)
+    # The user-scope file wins over the vault's own ``weave_dir``: a vault
+    # cloned to another machine carries the first machine's path in it.
+    weave_dir = os.environ.get("THINKWEAVE_WEAVE_DIR") or user_cfg.get("weave_dir")
+    if weave_dir:
+        cfg.weave_dir_override = _resolve_weave_dir_value(weave_dir, cfg.vault_root)
 
     cfg.default_project = normalize_project_name(cfg.default_project)
     return cfg
@@ -1306,6 +1311,14 @@ def tracker_project(ref: str, vault_root: Path) -> str:
     return name if (vault_root / "projects" / name).is_dir() else ""
 
 
+def _is_vault(folder: Path) -> bool:
+    """Whether ``folder`` is the configured vault. Its repository holds the
+    notes of every project, so it names none."""
+    return (folder / "config" / "sources.yaml").exists() and (
+        load_config().vault_root.resolve() == folder.resolve()
+    )
+
+
 def _raw_project(cwd: str) -> str:
     """The project name before normalization: env var, git repo, or cwd.
 
@@ -1323,7 +1336,7 @@ def _raw_project(cwd: str) -> str:
 
     # Walk up to find a .git directory — use that repo's directory name
     for parent in [cwd_path, *cwd_path.parents]:
-        if (parent / ".git").exists():
+        if (parent / ".git").exists() and not _is_vault(parent):
             return parent.name
         if parent == parent.parent:
             break

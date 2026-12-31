@@ -24,9 +24,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
 
-from thinkweave.core.buffer import TURN_END
+from thinkweave.core.buffer import TURN_END, opened_here, started_path
 from thinkweave.core.config import Config, load_config
 from thinkweave.core.vault import parse_frontmatter
+from thinkweave.core.vault_git import is_git_vault
 
 # Minimum events.jsonl size in bytes for a session to count as "substantive".
 # Below this, the only events are likely PreToolUse stubs with no real work.
@@ -183,6 +184,24 @@ def find_orphans(
         ):
             orphans.append(session_dir)
     return orphans
+
+
+def wrap_may_prune(cfg: Config, orphan: Path) -> bool:
+    """Whether a wrap, which nobody watches, may delete this orphan.
+
+    Not a session that ``weave start`` has open here. In a vault in git the
+    folder can be another machine's session that is still open there, so there it
+    must be one that this machine opened, and nothing may have been served to it.
+    """
+    from thinkweave.core.vault import read_session_fm
+
+    key = str((read_session_fm(orphan / "session.md") or {}).get("source_session") or "")
+    if key and started_path(cfg.weave_dir, key).exists():
+        return False
+    if not is_git_vault(cfg.vault_root):
+        return True
+    log = orphan / "retrieval_log.jsonl"
+    return opened_here(cfg.weave_dir, key) and not (log.exists() and log.stat().st_size)
 
 
 def iter_session_folders(cfg: Config, *, project: str = "") -> Iterable[Path]:

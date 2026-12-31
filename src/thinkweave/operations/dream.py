@@ -569,7 +569,9 @@ def _collect_unwrapped_sessions(
     session is effectively already wrapped (nothing to extract), so it's
     skipped. Sessions older than ``recent_days`` are skipped — a session
     that's been sitting unwrapped for a month isn't a candidate for
-    automated nightly catch-up.
+    automated nightly catch-up. A session of another machine that shares the
+    vault can still be open there, so it waits for :data:`_OPEN_ELSEWHERE`
+    without activity.
 
     All discovery goes through the SQLite index (``type='session'``); we
     never walk the projects/ tree.
@@ -615,7 +617,7 @@ def _collect_unwrapped_sessions(
         if session_date and session_date < cutoff_date:
             continue
 
-        if events_path is None:
+        if events_path is None or _open_elsewhere(cfg, session_path.parent, fm):
             continue
 
         out.append({
@@ -638,6 +640,23 @@ def _collect_unwrapped_sessions(
         )
     )
     return out
+
+
+#: How long a session of another machine is taken to be open after its last event.
+_OPEN_ELSEWHERE = timedelta(hours=48)
+
+
+def _open_elsewhere(cfg: Config, folder: Path, fm: dict) -> bool:
+    """Whether another machine may still work in this session."""
+    from thinkweave.core.buffer import opened_here
+    from thinkweave.core.vault_git import is_git_vault
+    from thinkweave.operations.verdicts import Ledger, event_time
+
+    key = str(fm.get("source_session") or "")
+    if not key or not is_git_vault(cfg.vault_root) or opened_here(cfg.weave_dir, key):
+        return False
+    times = [event_time(event.get("ts")) for event in Ledger.read(cfg, key, folder).events]
+    return bool(times) and datetime.now(timezone.utc) - max(times) < _OPEN_ELSEWHERE
 
 
 def _resolve_session_events(cfg: Config, session_path: Path, fm: dict) -> Path | None:

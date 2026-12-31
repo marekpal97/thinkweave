@@ -11,7 +11,7 @@ The full CLI subcommand reference, the MCP tool surface, the CLI↔MCP surface c
 
 ## CLI reference
 
-The CLI exposes **54 subcommands** total via `_DISPATCH` in `surfaces/cli/__init__.py`. Agents work primarily through MCP tools (see below); the CLI is for setup, admin, and the small set of operations without MCP parity. The console command is `mem` (the Python package is `thinkweave`; the MCP server id is `thinkweave`).
+The CLI exposes **59 subcommands** total via `_DISPATCH` in `surfaces/cli/__init__.py`. Agents work primarily through MCP tools (see below); the CLI is for setup, admin, and the small set of operations without MCP parity. The console command is `mem` (the Python package is `thinkweave`; the MCP server id is `thinkweave`).
 
 Consolidations to keep in mind: wikilink materialisation lives under `weave index --materialize-links` (was `weave connect`, deleted 2026-05-21); the `weave_concepts*` MCP tools are folded into `weave_concepts(action=...)`; `weave_source_lens` + `weave_decisions_for_file` are folded into `weave_graph(filter=...)`. The Phase-4-C deprecation aliases for both CLI and MCP names were removed 2026-05-21 — call the canonical names.
 
@@ -19,13 +19,14 @@ Consolidations to keep in mind: wikilink materialisation lives under `weave inde
 weave init                                    # initialize vault + config/sources.yaml
 weave config {show|set-vault PATH}            # inspect/persist user config (vault path);
                                             #   platform-resolved (XDG / %APPDATA%)
-weave add --type {note|theme|...} "Title"     # create a note
+weave add --type {note|theme|...} "Title"     # create a note; --frontmatter-json FILE carries lists and texts with commas. A source saved in a session of `weave start` names it (`source_session`)
+weave reject <id> --reason "…"                # the owner rejects a note: it stays, marked `review: rejected` with the reason, which saving the same source again prints
 weave index [--full] [--embed] [--only-new|--since DATE] [--materialize-links]
                                             # rebuild SQLite index (+ wikilinks).
                                             # --embed --only-new is the keep-warm
                                             # cron path: re-embed only notes whose
                                             # updated_at > last cached embedding.
-weave search "q" [--type X] [--concept Y]     # FTS / similarity / hybrid
+weave search "q" [--type X] [--concept Y] [--since D] [--until D]  # FTS / similarity / hybrid; both days are included
 weave graph <id>                              # local graph
 weave context "q" [--type X]                  # 3-layer retrieval (FTS → concept → recency)
 weave stats                                   # vault health (deprecated → weave doctor)
@@ -59,11 +60,15 @@ weave schedule {list|install|uninstall}       # render scheduling.yaml onto the 
                                             # scheduler — crontab on Linux/macOS,
                                             # Windows Task Scheduler (schtasks).
                                             # [--dry-run] [--only j1,j2]
-weave skill {list|show <name>}                # inspect commands/*.md frontmatter
+weave skill {list|show <name> [--full]}       # inspect commands/*.md frontmatter; --full prints the whole text. An installed copy holds only `wrap`
 weave sources {list|show <slug>}              # inspect source-type registry
 weave prune-orphans [--yes]                   # delete abandoned session folders (used by /wrap)
 weave session-id                              # print the running harness's session id (its session_id_envs value: CLAUDE_CODE_SESSION_ID / PI_SESSION_ID / CODEX_SESSION_ID); exit 1 empty when headless. /wrap reads it to land on the hook-created note, harness-neutrally (#103)
-weave wrap-finalize <ses-id> [--project X]    # deterministic tail of /wrap: verdicts→prune→index→judge→landing→drift (--json for headless; --verdicts '<json>' appends the wrap LLM's prompt verdicts — feedback registers + probe labels — as events, #101)
+weave start [--project X] [--harness H] [--model M]  # open a session where no hooks run: sync the vault, build a missing index, print the session id and the startup context the SessionStart hook serves. A vault that cannot sync still gets its session, and the output says why. Joins the session when hooks already record this harness thread. Exits 1 when the rsi-rail repo's thinkweave/weave-version names another commit than the one that runs
+weave extract FILE [--session S] [--force]    # weave_extract for an agent without MCP: FILE is a JSON object with summary, insights, decisions; exits 1 when it writes nothing
+weave sync                                    # commit the vault, merge the remote's main, index what changed and push; a vault with no remote only commits. A conflict changes neither main nor the files: it pushes the work to a conflict/ branch, lists the files and exits 1. A sync that died is undone by the next one. It stops when the remote's history was rewritten
+weave sync setup [--remote URL]               # make the vault a git repository: ignore rules, union merge for the ledger, remote. Commits nothing; names files over GitHub's 100 MB limit
+weave wrap-finalize <ses-id> [--project X]    # deterministic tail of /wrap: prompts→verdicts→prune→index→judge→landing→drift→sync (--json for headless; prompts are added only where no hook ran, from the harness's transcript or from --prompts FILE; only a vault in git syncs; --verdicts '<json>' appends the wrap LLM's prompt verdicts — feedback registers + probe labels — as events, #101)
 weave seam {surface|commit}                   # memory-seam (CC auto-memory ↔ vault): dirty-diff + write durable map (dream-seam-worker's hands)
 weave task {open|close <id>|render <id>|ledger|rounds|record-run <payload.json>|feedback <verdicts-json>}  # dispatch-seam task lifecycle: mint stub + task_open register row (prints the task id), record the boundary close + compile the envelope round, re-emit the dispatch descriptor JSON (#187); ledger lists one session's task boundaries as JSONL — the wrap declaration composer's view of the seam children (#189); record-run lands a devloop run as a route: devloop round on the open task of its issue's nearest epic — the issue itself when it has sub-issues, else its sub-issue parent; `epic_url` only when the lookup fails (#237); `open --asked <text>` records the ask on the stub; close digests the child's transcript (SubagentStop passes the subagent's; for a dispatched session, the transcript its UserPromptSubmit bound when the prompt named the task id) into asked/model/role, did.paths/commits, tool counts, duration and outputs (#238); close also adds every commit on any ref whose `Task: <id>` trailer names the task to did.commits; every round carries the replay pair — `base`, the commit its work started from (the worktree HEAD `open` recorded, the merge base of the branch `record-run` lands, or the HEAD at the session's first prompt, which the hook writes as a `base` event), and a feedback entry's `text`, the whole prompt beside its 120-character `prompt_ref`; every round also carries `manifest` — the policy it ran under: the rsi-rail repo's commit and dirty flag (when `rsi_rail` is configured), the harness id, and the reader versions (thinkweave commit, funloops pin, dev-linked plugin versions, and `project`: the root, commit and dirty flag of the git repo the round ran in) — stamped by the first prompt's hook for a session (beside the `base` event) and by `record-run` for a devloop run; `feedback <verdicts-json>` pins prompt verdicts (the `wrap-finalize --verdicts` shape) to the running session's live buffer mid-session — the entry point `/tweak` calls to pin a correction before the wrap lands it on the round; exit 1 when a verdict matched no prompt; `rounds [--since <n>d|<ISO date>] [--task <tsk-id>] [--path <file>] --json` is the one read across tasks (#391): one JSON object keyed by task id, each task's rounds carrying `manifest`, `feedback` (`register`, `about`, `text`, `prompt_ref`, `ts` — `about` joined from the feedback events of the session chain the round's ref names), `skills` (the chain's Skill rows; a devloop round's stage log), `nudges`, `tool_errors` (the round's own plus those of the per-dispatch tasks its session opened), `outcomes` (`done`, `attempts`, envelope outcomes, devloop `reviews`/`criteria`, the trajectory's judged verdicts), `served`, `decisions` (`id`, `status`, `file_paths`, `applied`) and `gaps` (each join that found nothing to read); a round is dated by the note its ref names; `--path` keeps rounds whose feedback words or decisions' `file_paths` name the file; a per-dispatch task is listed only when `--task` names it; reads the index and event files, writes nothing, adds no table
                                             # the descriptor's `instructions` tells the performer to
@@ -93,6 +98,16 @@ weave mcp                                     # invoke the MCP server (used by ~
 
 **Agents shouldn't run** `weave doctor`, `weave stats`, `weave flow`, `weave intake`, `weave import`, `weave prune-orphans`, `weave install`, `weave mcp`, `weave init`, `weave config`, `weave hooks`, `weave schedule` directly — they belong in cron flows or interactive admin. There is no MCP parity for these subcommands.
 
+### Scheduled jobs and a vault in git
+
+A job that writes to a vault in git runs `weave sync` before and after its work. A headless run may fire no SessionStart hook, so nothing else pulls for it. In a crontab line:
+
+```
+0 3 * * *  weave sync; claude -p /dream; weave sync
+```
+
+Use `;`, not `&&`: the job then also runs when the remote cannot be reached, and the next sync sends its work. A `command` in `scheduling.yaml` holds one command only. Put the three in a script and name the script there, with `runner: direct`. Write the harness flags for unattended use into the script, because `weave schedule` adds them only to a harness command. A job and a session can sync at the same moment: the second one waits for the first.
+
 ## MCP tool surface
 
 The MCP server (id `thinkweave`, so tools are addressed `mcp__thinkweave__weave_*` and the short names stay `weave_*`) exposes 17 tools:
@@ -101,9 +116,9 @@ The MCP server (id `thinkweave`, so tools are addressed `mcp__thinkweave__weave_
 
 ## Surface contract — CLI ↔ MCP
 
-The boundary principle: **MCP tools are the agent operation surface; the CLI is for admin, cron, and headless skill orchestration** — plus a small set of narrow *agent-Bash* entries that in-session agents and dream workers invoke from a Bash tool mid-flow: `weave wrap-finalize`, `weave session-id` (the harness-neutral session-id resolver `/wrap` reads, #103), `weave hubs apply-linkage`, `weave landing --doc`, `weave judge --rejudge/--drain`, `weave learn` (the `/learn` rail, #171), `weave explain` (the `/explain` rail), and `weave health --json`. Everything else an agent needs goes through `weave_*` MCP tools; everything a human or crontab needs goes through `mem`. Where both surfaces exist for one operation, they are thin wrappers over the same `operations/` function (see [ARCHITECTURE.md §"Operations layer"](../ARCHITECTURE.md#operations-layer)). The contract is pinned mechanically by `tests/test_surface_contract.py` (schema↔dispatch wiring, doc-referenced subcommands, worker tool allowlists, inventory counts); `_DISPATCH` in `surfaces/cli/__init__.py` is grouped by the same audience labels.
+The boundary principle: **MCP tools are the agent operation surface; the CLI is for admin, cron, and headless skill orchestration** — plus a small set of narrow *agent-Bash* entries that in-session agents and dream workers invoke from a Bash tool mid-flow: `weave start`, `weave extract`, `weave reject`, `weave wrap-finalize`, `weave sync`, `weave session-id` (the harness-neutral session-id resolver `/wrap` reads, #103), `weave hubs apply-linkage`, `weave landing --doc`, `weave judge --rejudge/--drain`, `weave learn` (the `/learn` rail, #171), `weave explain` (the `/explain` rail), and `weave health --json`. Everything else an agent needs goes through `weave_*` MCP tools; everything a human or crontab needs goes through `mem`. Where both surfaces exist for one operation, they are thin wrappers over the same `operations/` function (see [ARCHITECTURE.md §"Operations layer"](../ARCHITECTURE.md#operations-layer)). The contract is pinned mechanically by `tests/test_surface_contract.py` (schema↔dispatch wiring, doc-referenced subcommands, worker tool allowlists, inventory counts); `_DISPATCH` in `surfaces/cli/__init__.py` is grouped by the same audience labels.
 
-Full inventory — 54 CLI subcommands × 17 MCP tools (audience: *agent* = MCP-only, *admin-cron* = CLI-only, *both* = paired surfaces; *agent-Bash* marks the CLI carve-outs):
+Full inventory — 59 CLI subcommands × 17 MCP tools (audience: *agent* = MCP-only, *admin-cron* = CLI-only, *both* = paired surfaces; *agent-Bash* marks the CLI carve-outs):
 
 | Operation | CLI subcommand | MCP tool | Audience |
 |---|---|---|---|
@@ -119,13 +134,16 @@ Full inventory — 54 CLI subcommands × 17 MCP tools (audience: *agent* = MCP-o
 | Add typed edge | `weave link` | `weave_link` | both (CLI = headless flows) |
 | Remove typed edge | `weave unlink` | `weave_unlink` | both (CLI = headless flows) |
 | Concept ops (action-dispatched) | `weave concepts` | `weave_concepts` | both (CLI = hygiene orchestration) |
-| Session extraction | — | `weave_extract` | agent |
+| Session extraction | `weave extract` | `weave_extract` | both — the CLI form is **agent-Bash** |
+| Owner's rejection of a note | `weave reject` | — | **agent-Bash** |
 | Decision / prediction judging | `weave judge` | `weave_judge` | both — `--rejudge/--drain` is **agent-Bash** |
 | Landing docs regeneration | `weave landing` | `weave_landing` | both — `--doc` is **agent-Bash** |
 | Acquisition-queue inspection | `weave queue` | `weave_queue` | both |
 | Source-type registry | `weave sources` | `weave_sources_config` | both |
 | /wrap deterministic tail | `weave wrap-finalize` | — | **agent-Bash** |
 | Harness session-id resolver | `weave session-id` | — | **agent-Bash** |
+| Open a session without hooks | `weave start` | — | **agent-Bash** |
+| Vault git setup / sync | `weave sync` | — | **agent-Bash** — `setup` is admin-cron |
 | Hub backfill / linkage | `weave hubs` | — | admin-cron — `apply-linkage` is **agent-Bash** |
 | Decision ledger lookup | `weave decisions` | — | admin-cron |
 | Todo backlog | `weave backlog` | — | admin-cron |
@@ -162,8 +180,9 @@ Full inventory — 54 CLI subcommands × 17 MCP tools (audience: *agent* = MCP-o
 
 - `THINKWEAVE_VAULT` — vault root (default `~/vault`). The legacy `PERSONAL_MEM_VAULT` is honored as a migration fallback.
 - `THINKWEAVE_PROJECT` — default project name. The legacy `PERSONAL_MEM_PROJECT` is honored as a migration fallback.
-- `THINKWEAVE_WEAVE_DIR` — relocate the derived-state directory (`index.db`, `embeddings.db`, `buffer/`, logs — everything normally under `vault_root/.weave`) to a different path, independent of `vault_root`. The vault markdown must stay wherever Obsidian points at it, but this directory is derived/rebuildable, so pointing it at fast local disk helps when the vault lives on slow, remote, or virtualized storage (a Windows drive crossed from WSL2, a NAS, a Dropbox mount). `~` is expanded; a relative path resolves against `vault_root`. Same knob is settable as a top-level `weave_dir` key in `vault/config/config.toml` (see the "User configuration layout" section of [ARCHITECTURE.md](../ARCHITECTURE.md)); this env var wins when both are set.
+- `THINKWEAVE_WEAVE_DIR` — relocate the derived-state directory (`index.db`, `embeddings.db`, `buffer/`, logs — everything normally under `vault_root/.weave`) to a different path, independent of `vault_root`. The vault markdown must stay wherever Obsidian points at it, but this directory is derived/rebuildable, so pointing it at fast local disk helps when the vault lives on slow, remote, or virtualized storage (a Windows drive crossed from WSL2, a NAS, a Dropbox mount). `~` is expanded; a relative path resolves against `vault_root`. Same knob is settable as a `weave_dir` key in the user-scope `~/.config/thinkweave/config.toml` (this machine) or in `vault/config/config.toml` (every clone of the vault); the env var wins, then the user-scope file. See the "User configuration layout" section of [ARCHITECTURE.md](../ARCHITECTURE.md).
 - `THINKWEAVE_RSI_RAIL` — path to the user's `rsi-rail` policy repo. Its `thinkweave/config.toml` merges over `vault/config/config.toml` (repo wins on a shared key; the vault fills the rest; `vault_root` is never read from it). Same knob is settable as the `rsi_rail` key in the user-scope `~/.config/thinkweave/config.toml`; this env var wins when both are set. Unset means no change. See the `rsi-rail` tier under "User configuration layout" in [ARCHITECTURE.md](../ARCHITECTURE.md).
+- `THINKWEAVE_SESSION` — the session that `weave search`, `show`, `context`, `graph`, `add` and `extract` work in; `--session` wins over it. Unset, they use the running harness's session, then the one session that `weave start` opened on this machine and that was used in the last 24 hours. With several open, `add` and `extract` stop and ask; the reads answer, warn that they are not logged, and log nothing. A product started inside a session with hooks counts as a second one. With none open they log nothing.
 - `OPENAI_API_KEY` — required by embeddings (`weave index --embed`), the ChatGPT importer, and the hub batch backfill (`weave hubs link --via batch`).
 
 For a dev-link upgrade, close every Claude Code session, run `git pull`, `uv sync --extra all` and `uv run weave dev-link`, then reopen. Runtime MCP/hook launchers use `--no-sync` by design. Only the alternative machine-scope hook route also needs `uv run weave hooks install --scope user`.

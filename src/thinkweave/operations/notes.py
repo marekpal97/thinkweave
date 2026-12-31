@@ -41,10 +41,11 @@ _SAFE_FRONTMATTER_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 def find_existing_source_by_dedup_keys(
-    cfg: Config, source_type: str, frontmatter: dict
+    cfg: Config, source_type: str, frontmatter: dict, *, other_than: str = ""
 ) -> str | None:
     """Return the id of an existing source note that matches ``frontmatter``
     on any of the dedup_keys configured for ``source_type`` — or ``None``.
+    ``other_than`` is a note that does not count.
 
     Case-folded string compare (LOWER+TRIM) mirrors
     :meth:`Queue._values_equal` so the queue's enqueue-time check and this
@@ -91,9 +92,10 @@ def find_existing_source_by_dedup_keys(
                 WHERE type = 'source'
                   AND json_extract(frontmatter, '$.{key}') IS NOT NULL
                   AND LOWER(TRIM(json_extract(frontmatter, '$.{key}'))) = LOWER(TRIM(?))
+                  AND id != ?
                 LIMIT 1
                 """,
-                (value,),
+                (value, other_than),
             ).fetchone()
             if row:
                 return row[0] if not isinstance(row, dict) else row["id"]
@@ -240,6 +242,23 @@ def create_note(
                     continue
 
     return CreateResult(note=created, existed=False)
+
+
+def reject_note(cfg: Config, note_id: str, reason: str) -> NoteMeta:
+    """Mark a note as rejected, with the owner's reason word for word. The note
+    stays, so that nobody saves the same thing again without seeing why."""
+    if not reason.strip():
+        raise ValueError("a rejection needs the owner's reason")
+    return update_note(
+        cfg, note_id, frontmatter_updates={"review": "rejected", "review_reason": reason}
+    )
+
+
+def rejection(note: NoteMeta) -> str:
+    """One line on the rejection of a note; ``""`` when nobody rejected it."""
+    if note.frontmatter.get("review") != "rejected":
+        return ""
+    return f"Rejected by the owner: {note.frontmatter.get('review_reason', '')}"
 
 
 def read_note(cfg: Config, note_id: str) -> tuple[NoteMeta | None, str | None]:

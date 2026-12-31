@@ -740,7 +740,7 @@ class Ledger:
         for path in streams:
             if not path.exists():
                 continue
-            for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            for n, line in enumerate(path.read_text(encoding="utf-8").split("\n"), 1):
                 if not line.strip() or line in seen:
                     continue
                 seen.add(line)
@@ -752,7 +752,7 @@ class Ledger:
                     events.append(ev)
                 else:
                     malformed.append(f"{path}:{n}")
-        return cls(folder, sorted(events, key=_when), tuple(malformed), session_key)
+        return cls(folder, sorted(events, key=lambda ev: event_time(ev.get("ts"))), tuple(malformed), session_key)
 
     def prompts(self) -> list[str]:
         return [str(ev.get("text", "")) for ev in self.events if ev.get("type") == "prompt"]
@@ -945,9 +945,10 @@ def _by_source(items: list[Item]) -> dict[str, tuple[Item, ...]]:
     return {source: tuple(group) for source, group in grouped.items()}
 
 
-def _when(ev: dict) -> datetime:
+def event_time(stamp: object) -> datetime:
+    """An event's ``ts`` as a time with a zone; the earliest one when it is unreadable."""
     try:
-        ts = datetime.fromisoformat(str(ev.get("ts") or ""))
+        ts = datetime.fromisoformat(str(stamp or ""))
     except ValueError:
         return datetime.min.replace(tzinfo=timezone.utc)
     return ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)

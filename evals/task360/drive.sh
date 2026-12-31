@@ -199,16 +199,9 @@ setup() {  # a fresh sandbox repo and an empty throwaway vault, in a new workspa
   # The live ontology, read-only, so concept gating behaves as it does live.
   cp "$live/config/ontology.yaml" "$live/config/concept_aliases.yaml" "$VAULT/config/"
   _homes || return 1
-  local out ws pane
-  _pane_env
-  out=$(herdr workspace create --cwd "$SANDBOX" --label task360 --no-focus "${PANE_ENV[@]}") \
-    || return 1
-  ws=$(jq -r .result.workspace.workspace_id <<<"$out")
-  pane=$(jq -r .result.root_pane.pane_id <<<"$out")
   _state "s.update(root='$ROOT', sandbox='$SANDBOX', vault='$VAULT', live_vault='$live',
-    project='$PROJECT', repo='$REPO', workspace='$ws', root_pane='$pane', last_pane='',
-    labels={})"
-  echo "task360: herdr workspace '$ws' (label task360) holds every session; root pane $pane"
+    project='$PROJECT', repo='$REPO')"
+  _workspace task360 || return 1
   echo "task360: sandbox $SANDBOX, throwaway vault $VAULT"
 }
 
@@ -326,6 +319,17 @@ prompt() { cat "$HERE/prompts/$1.txt"; }
 # ---------------------------------------------------------------------------
 # Plumbing
 
+_workspace() {  # _workspace <label>: open the herdr workspace that holds the run's sessions
+  local out ws pane
+  _pane_env
+  out=$(herdr workspace create --cwd "$SANDBOX" --label "$1" --no-focus "${PANE_ENV[@]}") \
+    || return 1
+  ws=$(jq -r .result.workspace.workspace_id <<<"$out")
+  pane=$(jq -r .result.root_pane.pane_id <<<"$out")
+  _state "s.update(workspace='$ws', root_pane='$pane', last_pane='', labels={})"
+  echo "$1: herdr workspace '$ws' (label $1) holds every session; root pane $pane"
+}
+
 _name() {  # the herdr agent name: unique per run, since herdr keeps names after exit;
   # a label that resumes another label's session keeps that session's name
   local kept; kept=$(_get "labels.$1.name")
@@ -346,6 +350,8 @@ _answer_trust() {  # answer a harness's one-time folder-trust dialog, then wait 
   local name text; name=$(_name "$1")
   text=$(screen "$1" 40)
   grep -qi trust <<<"$text" || return 1
+  # Whether changed hooks may run is the user's decision, never the driver's.
+  grep -qiE 'hooks? need' <<<"$text" && return 1
   # shellcheck disable=SC2046
   herdr agent send-keys "$name" $(_trust_keys <<<"$text") >/dev/null
   herdr agent wait "$name" --until idle --timeout 120000 >/dev/null

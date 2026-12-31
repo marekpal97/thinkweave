@@ -259,6 +259,30 @@ def indexed_session_path(cfg: Config, session_id: str) -> Path | None:
     )
 
 
+def indexed_session_folders(cfg: Config, thread: str = "") -> dict[str, Path]:
+    """The folder of every indexed session note, by its ``source_session``; with
+    ``thread``, of those that ``weave start`` opened in that harness session.
+    Read-only like :func:`_index_probe`; empty when the index does not answer."""
+    import sqlite3
+
+    if not cfg.index_db.exists():
+        return {}
+    try:
+        db = sqlite3.connect(f"file:{cfg.index_db}?mode=ro", uri=True, timeout=1.0)
+        try:
+            rows = db.execute(
+                "SELECT json_extract(frontmatter, '$.source_session'), path "
+                "FROM notes WHERE type = 'session' "
+                "AND (? = '' OR json_extract(frontmatter, '$.harness_session') = ?)",
+                (thread, thread),
+            ).fetchall()
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return {}
+    return {str(key): (cfg.vault_root / path).parent for key, path in rows if key}
+
+
 def find_session_note_by_source(
     vm: VaultManager, session_id: str, project: str = ""
 ) -> Path | None:
@@ -1216,19 +1240,16 @@ class VaultManager:
         """Get all markdown files in the vault (excluding templates, .obsidian, .archive, _archive)."""
         results = []
         for md_file in self.root.rglob("*.md"):
-            rel = md_file.relative_to(self.root)
-            parts = rel.parts
-            if (
-                "templates" in parts
-                or ".obsidian" in parts
-                or ".weave" in parts
-                or ".archive" in parts
-                # _archive: archival convention for merged/demoted hubs
-                # (synthesis.concepts.HUB_ARCHIVE_DIRNAME — topics/_archive/).
-                # Indexing them would stem-collide with live hubs in
-                # hub_log_entries and surface tombstones as essence candidates.
-                or "_archive" in parts
-            ):
-                continue
-            results.append(md_file)
+            if self.holds_notes(md_file.relative_to(self.root)):
+                results.append(md_file)
         return results
+
+    @staticmethod
+    def holds_notes(rel: Path) -> bool:
+        """Whether the folders of this vault-relative path can hold notes."""
+        # _archive: archival convention for merged/demoted hubs
+        # (synthesis.concepts.HUB_ARCHIVE_DIRNAME — topics/_archive/).
+        # Indexing them would stem-collide with live hubs in
+        # hub_log_entries and surface tombstones as essence candidates.
+        skipped = {"templates", ".obsidian", ".weave", ".archive", "_archive"}
+        return skipped.isdisjoint(rel.parts)

@@ -3,7 +3,7 @@
 ``collect`` is the one producer. Its dict is the ``manifest`` round field
 (``task_contract._ROUND_CHECKERS``): the rsi-rail repo's commit and dirty
 flag when a repo is configured, the harness that ran the stint, and the
-reader versions — the thinkweave source commit (or its package version),
+reader versions — the thinkweave commit (or its package version),
 the funloops commit the installed ``devloop`` was pinned to, the plugin
 versions a dev-link exposes to each harness, and the git repo the stint ran
 in (``project``: its root, commit and dirty flag), whose committed texts the
@@ -45,20 +45,23 @@ _FULL_SHA_RE = re.compile(r"[0-9a-f]{40}")
 HARNESS_SETTINGS_KEYS = ("model", "effortLevel", "outputStyle", "tui")
 
 
-def collect(cfg, harness: str, *, model: str = "", cwd: str = "") -> dict:
+def collect(cfg, harness: str, *, model: str = "", cwd: str = "", hooks: bool = True) -> dict:
     """The manifest for a stint starting now, under ``harness``. ``model``
     is the one the harness reported running (a hook input's ``model``); it
     wins over the settings file's. ``cwd`` is the directory the stint works
-    in, the process's own when empty. A configured rsi-rail that is not a
-    committed git repo raises ``RuntimeError``: a round cannot name a
-    policy that does not exist."""
+    in, the process's own when empty. Without ``hooks`` none ran, so the
+    manifest names no hook event and no hook value in force. A configured
+    rsi-rail that is not a committed git repo raises ``RuntimeError``: a
+    round cannot name a policy that does not exist."""
     manifest = {"harness": harness, "readers": _readers(cwd)}
     if cfg.rsi_rail:
         manifest["rsi_rail"] = _rail(Path(cfg.rsi_rail))
     profile = _profile(harness)
     if settings := _harness_settings(profile, model):
         manifest["harness_settings"] = settings
-    if profile is not None:
+    if not hooks:
+        manifest["hook_events"] = []
+    elif profile is not None:
         events, foreign = _registrations(cfg, profile)
         if events:
             manifest["hook_events"] = events
@@ -181,9 +184,7 @@ def _repo_state(directory: str) -> dict | None:
 
 
 def _readers(cwd: str = "") -> dict:
-    readers: dict = {
-        "thinkweave": _source_commit(thinkweave.__file__) or thinkweave.__version__
-    }
+    readers: dict = {"thinkweave": weave_version()}
     if funloops := _pinned("devloop"):
         readers["funloops"] = funloops
     plugins = {
@@ -194,6 +195,17 @@ def _readers(cwd: str = "") -> dict:
     if project := _repo_state(cwd):
         readers["project"] = project
     return readers
+
+
+def weave_version() -> str:
+    """The weave that runs: the commit of its checkout, or the commit a git
+    install was resolved from. An install that names no commit gives the
+    package version, which many commits share."""
+    return (
+        _source_commit(thinkweave.__file__)
+        or _pinned("thinkweave")
+        or thinkweave.__version__
+    )
 
 
 def _source_commit(module_file: str) -> str:

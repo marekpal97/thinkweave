@@ -15,6 +15,10 @@ next to ``events.jsonl`` (slice 2 — not done yet); a later SQLite
 projection ``context_served(session_id, note_id, source)`` derives from
 that (slice 3).
 
+A read through the ``weave`` command writes the same event itself
+(:func:`record_cli_read`), with the command as its ``tool``. No hook logs those
+reads, so each is logged once, with or without hooks.
+
 Why no MCP-side capture? The MCP server runs in its own process and
 doesn't see the Claude Code session_id. The PostToolUse hook does — and
 also already owns the per-session buffer. One capture point, no new
@@ -29,7 +33,14 @@ and pollute the log.
 from __future__ import annotations
 
 import re
-from typing import Any
+from datetime import datetime, timezone
+from typing import TYPE_CHECKING, Any
+
+from thinkweave.core.buffer import append_event, buffer_path
+
+if TYPE_CHECKING:
+    from thinkweave.core.config import Config
+    from thinkweave.operations.sessions import Session
 
 # The closed set of MCP tool names whose calls produce a retrieval event.
 # Names match what Claude Code sends to PostToolUse: dash-form server name
@@ -171,3 +182,20 @@ def build_retrieval_event(
         "args": args,
         "returned_ids": returned_ids,
     }
+
+
+def record_cli_read(
+    cfg: Config, session: Session, command: str, args: dict, returned_ids: list[str]
+) -> None:
+    """Log one ``weave <command>`` read to the session's live buffer."""
+    append_event(
+        buffer_path(cfg.weave_dir, session.key),
+        {
+            "ts": datetime.now(timezone.utc).isoformat(),
+            "type": "retrieval",
+            "tool": f"weave {command}",
+            "args": {name: value for name, value in args.items() if value},
+            "returned_ids": returned_ids,
+        },
+        harness=session.harness,
+    )

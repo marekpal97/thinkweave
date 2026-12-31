@@ -81,6 +81,12 @@ build-backend = "hatchling.build"
 # files and break the wheel build, so it is intentionally absent.
 packages = ["src/thinkweave"]
 
+# Files from the repo root that an installed copy reads too. They land inside
+# the package, at the same relative path.
+[tool.hatch.build.targets.wheel.force-include]
+"hooks/hooks.json" = "thinkweave/hooks/hooks.json"
+"commands/wrap.md" = "thinkweave/commands/wrap.md"
+
 [tool.ruff]
 line-length = 100
 

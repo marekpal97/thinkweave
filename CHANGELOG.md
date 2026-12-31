@@ -5,6 +5,62 @@ Notable changes to ThinkWeave. Versioning is SemVer on a 0.x contract: the
 
 ## [Unreleased]
 
+### Added
+
+- `weave sync setup` puts a vault in git with ignore rules and an optional
+  remote. `weave sync` commits, merges the remote's `main` and pushes. It
+  needs git 2.38 or later. A vault that is not in git works as before.
+- `weave sync` combines task notes that two machines changed, indexes what it
+  pulled (also prompts and searches), names a source that both saved, and pushes
+  work that does not merge to a `conflict/` branch. An edit never lands in
+  another note, whatever git takes for a rename: a note that one machine moved
+  and another one edited is a conflict.
+- A sync that dies while it moves files is undone by the next sync or session
+  start. An edit made in between stays.
+- `weave sync` stops when the remote's history was rewritten, so that it does
+  not push back what was taken out. It names repositories inside the vault,
+  which it cannot save.
+- `weave start` opens a session where no hooks run: it syncs the vault, prints
+  the session id and serves the startup context. It stops when the `rsi-rail`
+  repo's `thinkweave/weave-version` names another commit of weave.
+- `weave search`, `show`, `context` and `graph` log what they served to the
+  open session, also when hooks opened it. `--session` names another one. When
+  several sessions fit, a read answers with a warning and is not logged, and a
+  command that saves stops.
+- In a vault in git, the nightly scan leaves a session of another machine alone
+  until it had no activity for 48 hours.
+- `weave config show` prints `weave_dir` and `rsi_rail`.
+- An agent without hooks and without MCP can wrap: `weave extract` writes a
+  session's notes, and `weave wrap-finalize` adds the user's prompts word for
+  word, from the harness's transcript or from `--prompts`. Each such prompt
+  names its `origin`. The `wrap` skill ships with the installed package;
+  `weave skill show wrap --full` prints it.
+- `weave wrap-finalize` ends with a sync when the vault is in git. A failed
+  sync does not fail the wrap.
+- With hooks, a session start pulls a vault in git before it builds the context,
+  within a time limit. A pull that fails or does not fit is left to the next sync.
+  The start hook has 12 seconds on Pi and OpenCode for this, instead of 5.
+- `weave reject` marks a note as rejected by the owner, with the reason. The
+  note stays, and saving the same source again shows the reason. A prompt
+  verdict can name the note it is about.
+- `weave add --frontmatter-json` takes lists and texts with commas as they are.
+- `weave search` takes `--since` and `--until`, in every mode.
+- `evals/portable/check.sh` runs an empty container and this machine on one
+  throwaway vault at the same time, then a session in each local harness, and
+  checks that nothing is lost.
+- The user-scope `config.toml` accepts `weave_dir`, which wins over the
+  vault's own key.
+
+### Fixed
+
+- A prompt that sits in the live buffer and in the session folder is listed once.
+- A folder inside a vault in git no longer gives its notes the vault's name as
+  project.
+- An installed weave can collect the round manifest.
+- A prompt that holds a Unicode line separator is no longer lost from the ledger.
+- The round manifest names the commit of a weave installed from git.
+- `weave config set-vault` keeps the other keys in the user-scope file.
+
 ## [0.4.0] — 2026-11-16
 
 Two headlines. **Self-improvement rail:** the values and texts a person

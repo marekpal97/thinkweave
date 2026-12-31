@@ -25,6 +25,7 @@ from thinkweave.core.vault import (
     VaultManager,
     find_session_note_by_source,
     parse_frontmatter,
+    read_session_fm,
     render_frontmatter,
     strip_section,
 )
@@ -67,6 +68,9 @@ class ExtractOutcome:
     error: str = ""
     skipped_reason: str = ""
     ref_evidence: RefEvidence = field(default_factory=RefEvidence)
+    lacks_prompts: bool = False
+    """The wrap has to be given the prompts: neither a hook nor a transcript on
+    this machine kept them."""
 
     @property
     def all_created(self) -> list[NoteMeta]:
@@ -618,5 +622,74 @@ def extract_session(
 
     idx.index_file(session_path)
     idx.close()
+    outcome.lacks_prompts = _lacks_prompts(cfg, session_path)
 
     return outcome
+
+
+def _lacks_prompts(cfg: Config, session_path: Path) -> bool:
+    from thinkweave.operations.sessions import opened_by_start
+    from thinkweave.operations.transcript_prompts import typed_prompts
+    from thinkweave.operations.verdicts import Ledger
+
+    fields = read_session_fm(session_path) or {}
+    ledger = Ledger.read(cfg, str(fields.get("source_session") or ""), session_path.parent)
+    return (
+        opened_by_start(ledger.events)
+        and not ledger.prompts()
+        and not typed_prompts(
+            str(fields.get("harness") or ""), str(fields.get("harness_session") or "")
+        )
+    )
+
+
+def format_extract_report(out: ExtractOutcome) -> str:
+    """The report of an extraction, for both surfaces."""
+    # Header — distinguish the input session_id from the minted ses-id when
+    # they diverge (typical when the caller passed a Claude Code UUID and
+    # extract auto-minted a session note).
+    if out.session_note_id and out.session_note_id != out.session_id:
+        header = (
+            f"Extracted from session {out.session_id} "
+            f"(session note: {out.session_note_id})"
+        )
+    else:
+        header = f"Extracted from session {out.session_id}"
+    lines = [header + ":"]
+    if out.summary:
+        lines.append(f"Summary: {out.summary}")
+    for n in out.created_notes:
+        lines.append(f"  Created [{n.type.value}] {n.title} ({n.id}) derived_from={out.session_id}")
+    for d in out.created_decisions:
+        committed = d.frontmatter.get("committed", False)
+        lines.append(
+            f"  Created [{d.type.value}] {d.title} ({d.id}) "
+            f"status={d.frontmatter.get('status')}, committed={committed}"
+        )
+    for t in out.created_todos:
+        lines.append(f"  Auto-todo [{t.type.value}] {t.title} ({t.id}) tags=[todo, auto]")
+    if not out.all_created:
+        lines.append("  No insights or decisions extracted.")
+    lines.extend(out.suggestions[:5])
+    lines.extend(out.ref_evidence.lines())
+    lines.extend(f"Warning: {warning}" for warning in out.warnings)
+    lines.append(f"Session marked processed={out.processed_at}")
+    # Surface the exact finalize command — pass the minted ses-id (#181):
+    # a forced re-extract leaves two folders claiming the same source UUID,
+    # and only the note id names the one this extract just wrote. Decisions
+    # are stamped with that same id, so the judge step finds them on its
+    # first lookup — the 2026-05-14 trap (ses-id → 0 decisions judged) is
+    # unreachable from a fresh wrap.
+    project = ""
+    if out.created_decisions:
+        project = out.created_decisions[0].frontmatter.get("project", "") or ""
+    elif out.created_notes:
+        project = out.created_notes[0].frontmatter.get("project", "") or ""
+    finalize_arg = out.session_note_id or out.session_id
+    line = f"▶ To finalize: weave wrap-finalize {finalize_arg}"
+    if project:
+        line += f" --project {project}"
+    if out.lacks_prompts:
+        line += " --prompts <file>"
+    lines.append(line)
+    return "\n".join(lines)

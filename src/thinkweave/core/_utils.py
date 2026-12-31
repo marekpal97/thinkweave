@@ -3,6 +3,17 @@
 from __future__ import annotations
 
 import subprocess
+from pathlib import Path
+
+
+def shipped_path(relative: str) -> Path | None:
+    """A file or folder of the repo root, found by walking up from here. An
+    installed copy holds some of them inside the package, where the walk passes
+    first; None for the others."""
+    for parent in Path(__file__).resolve().parents:
+        if (parent / relative).exists():
+            return parent / relative
+    return None
 
 
 def git_stdout(*args: str, cwd: str = "") -> str:

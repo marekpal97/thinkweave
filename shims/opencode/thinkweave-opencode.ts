@@ -72,8 +72,9 @@ const CONTEXT_MARKER = "[thinkweave session context]";
 // launcher may live; at 800 ms a launcher started under load (the last tool
 // call races Stop and the final reply) was reaped before uv had forked
 // python, and the event — 2026-10-12: the session's commit — never landed.
+// SessionStart holds the pull of a vault in git (8 s at most) and the context.
 const BUDGET_MS = {
-  SessionStart: 5000,
+  SessionStart: 12000,
   UserPromptSubmit: 6000,
   PostToolUse: 10000,
   Stop: 6000,

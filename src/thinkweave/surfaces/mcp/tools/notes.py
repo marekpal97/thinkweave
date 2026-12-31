@@ -253,7 +253,7 @@ def tool_schemas() -> list:
 def handle_create(cfg: Config, args: dict):
     from mcp.types import TextContent
 
-    from thinkweave.operations.notes import create_note
+    from thinkweave.operations.notes import create_note, rejection
 
     # Validate the required surface BEFORE touching NoteType()/create_note.
     # A model that omits `type` or `title` (the JSON Schema marks them
@@ -325,6 +325,8 @@ def handle_create(cfg: Config, args: dict):
             f"idempotent_skip: source already exists as [{note.id}] at {note.path} "
             f"(matched on configured dedup_keys)"
         )
+        if rejected := rejection(note):
+            msg += f"\n{rejected}"
         return [TextContent(type="text", text=msg)]
 
     msg = f"Created {note.type.value} [{note.id}] at {note.path}"
