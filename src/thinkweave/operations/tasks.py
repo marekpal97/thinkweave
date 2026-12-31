@@ -1050,7 +1050,9 @@ class _DeclarationPass:
         # weave_extract derives insights from the harness session id.
         anchors = {*sessions, *(str(fm["source_session"]) for fm in session_notes
                                 if fm.get("source_session"))}
-        self.wrap_ref = SessionRef.session(active_harness().id, session_key)
+        # The session note names its harness; a wrap by hand need not run in it.
+        harness = next((str(fm["harness"]) for fm in session_notes if fm.get("harness")), "")
+        self.wrap_ref = SessionRef.session(harness or active_harness().id, session_key)
         self.session_ref = (
             SessionRef.note(self.wrap_ref.harness, sessions[0]) if sessions else self.wrap_ref
         )

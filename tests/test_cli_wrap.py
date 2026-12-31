@@ -120,6 +120,19 @@ def test_a_second_wrap_adds_only_what_is_new(laptop):
     )
 
 
+def test_a_task_names_the_product_that_did_the_work(laptop):
+    session = key(laptop.weave("start", "--project", "demo", "--harness", "some-product"))
+    extract(laptop, session)
+    entry = {"title": "Count zebras", "round": {"did": {"attempts": 1}}}
+    tasks = as_file(laptop, "tasks", {"sparsity": "boundary", "declared": [entry]})
+    for _ in range(2):  # a second wrap takes the place of the first round
+        wrap(laptop, session, "--tasks", tasks, prompts=["Count the zebras."])
+
+    [task] = laptop.vault.glob("projects/demo/**/tsk-*.md")
+    [stint] = parse_frontmatter(task.read_text(encoding="utf-8"))[0]["rounds"]
+    assert stint["session_ref"]["harness"] == stint["manifest"]["harness"] == "some-product"
+
+
 def test_a_wrap_that_knows_no_prompts_says_so(laptop):
     session = key(laptop.weave("start", "--harness", "some-product"))
     assert finalize_line(extract(laptop, session)).endswith(" --project demo --prompts <file>")
