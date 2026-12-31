@@ -5,9 +5,8 @@ its own repository is not a git vault: nothing here runs on it, and it works
 as it always did.
 
 A sync never leaves a merge in the live files. It commits what changed,
-fetches, merges with ``git merge-tree`` outside the working tree, checks the
-result, and only then moves the working tree to it in one step. The index
-follows before the push.
+fetches, merges outside the working tree, checks the result, and only then
+moves the working tree to it in one step. The index follows before the push.
 """
 
 from __future__ import annotations
@@ -45,10 +44,18 @@ MergeTask = Callable[[str, str, str], str]
 BRANCH = "main"
 REMOTE = "origin"
 _REMOTE_REF = f"refs/remotes/{REMOTE}/{BRANCH}"
-# The commit this machine's index has caught up with. It stays local.
-_INDEXED = "refs/weave/indexed"
 # Where a sync leaves work that it could not merge.
 _CONFLICT_PREFIX = "conflict/"
+# Named in full: a clone of one branch fetches only that one by itself.
+_FETCH_MAIN = f"+refs/heads/{BRANCH}*:{_REMOTE_REF}*"
+_FETCH_CONFLICTS = (
+    f"+refs/heads/{_CONFLICT_PREFIX}*:refs/remotes/{REMOTE}/{_CONFLICT_PREFIX}*"
+)
+
+# Refs that stay on this machine. The commit its index has caught up with:
+_INDEXED = "refs/weave/indexed"
+# The remote's main as a sync last saw it. A fetch by hand does not move it.
+_SEEN = "refs/weave/remote"
 
 # ``git merge-tree --write-tree`` arrived in this release.
 MIN_GIT = (2, 38)
@@ -96,15 +103,16 @@ class MergeConflict(VaultGitError):
     """Both sides changed ``files`` (path to reason, which can be empty) in
     ways that do not combine."""
 
-    def __init__(self, files: dict[str, str], branch: str, refused: str):
+    def __init__(self, files: dict[str, str], branch: str, refused: str, identity: list[str]):
         where = f"your work is on the branch {branch}"
         if refused:
             where = f"your work is only committed here: {refused}"
         super().__init__(
             f"{len(files)} file(s) changed here and on the remote in ways that do "
             f"not combine. {BRANCH} did not change, and {where}. To resolve: run "
-            f"`git merge {REMOTE}/{BRANCH}` in the vault, edit the files below, "
-            "`git add` them, then sync again."
+            f"`git {' '.join(identity)} merge -X find-renames=100% {REMOTE}/{BRANCH}` in the "
+            "vault, edit the files below, `git add` them, or `git rm` one that goes, then "
+            "sync again."
             + "".join(
                 f"\n  conflict: {path}" + (f" ({reason})" if reason else "")
                 for path, reason in files.items()
@@ -127,6 +135,7 @@ class SyncResult:
     pulled: list[str] = field(default_factory=list)  # vault-relative paths
     pushed: bool = False
     remote: bool = False  # there is one to sync with
+    nested: list[str] = field(default_factory=list)  # repositories inside, not saved
 
 
 def is_git_vault(vault_root: Path) -> bool:
@@ -165,7 +174,7 @@ def setup(cfg: Config, generated: list[str], remote: str = "") -> SetupResult:
         conversations = _ignore_conversations(
             root, _paths(root, "ls-files", "-co", "--exclude-standard")
         )
-        to_commit = _changed(root)
+        to_commit, _ = _changed(root)
         return SetupResult(
             created=created,
             to_commit=len(to_commit),
@@ -205,14 +214,14 @@ def _sync(cfg: Config, merge_task: MergeTask) -> SyncResult:
     result = SyncResult(remote=has_remote)
     refused = ""
     for _ in range(MAX_ROUNDS):
-        result.committed += _commit(root, has_remote, merge_task)
+        committed, result.nested = _commit(root, has_remote, merge_task)
+        result.committed += committed
         if not has_remote:
             return result
         ours = _rev(root, "HEAD")
         if ours:
             _begin_indexed(root, ours)
-        _fetch(root)
-        theirs = _rev(root, _REMOTE_REF)
+        theirs = _fetch(root)
         if ours and theirs and (broken := _broken_by_merge(root, ours, theirs)):
             raise VaultGitError(
                 "a merge in the vault left these files broken. Nothing was pushed. "
@@ -234,10 +243,10 @@ def _sync(cfg: Config, merge_task: MergeTask) -> SyncResult:
         refused = _push(root, f"{BRANCH}:{BRANCH}")
         if not refused:
             result.pushed = True
+            _git(root, "update-ref", _SEEN, BRANCH)
             _drop_merged_branches(root)
             return result
-        _fetch(root)
-        if _rev(root, _REMOTE_REF) == theirs:
+        if _fetch(root) == theirs:
             break
     raise VaultGitError(f"the sync did not finish; your changes are committed. {refused}")
 
@@ -260,11 +269,12 @@ def pull(cfg: Config, seconds: float) -> str:
     with _sync_lock(cfg, wait=seconds):
         if not _has_remote(root):
             return ""
+        seen = _seen(root)
         _git(
-            root, "fetch", "-q", "--no-tags", "--no-auto-maintenance", REMOTE, BRANCH,
+            root, "fetch", "-q", "--no-tags", "--no-auto-maintenance", REMOTE, _FETCH_MAIN,
             network=True, limit=max(end - time.monotonic(), 0.1),
         )
-        ours, theirs = _rev(root, "HEAD"), _rev(root, _REMOTE_REF)
+        ours, theirs = _rev(root, "HEAD"), _take_remote(root, seen)
         if not (ours and theirs) or _is_ancestor(root, theirs, ours):
             return ""
         if _branch(root) != BRANCH or not _is_ancestor(root, ours, theirs):
@@ -288,19 +298,22 @@ def pull(cfg: Config, seconds: float) -> str:
 _EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 
-def _commit(root: Path, has_remote: bool, merge_task: MergeTask) -> int:
-    """Commit every change in the vault; the number of files committed."""
+def _commit(root: Path, has_remote: bool, merge_task: MergeTask) -> tuple[int, list[str]]:
+    """Commit every change in the vault; the number of files committed, and the
+    repositories inside the vault that git leaves out."""
     branch = _branch(root)
     if branch != BRANCH:
         raise VaultGitError(
-            f"the vault is on {branch or 'no branch'}, and a sync works on {BRANCH}"
+            f"the vault is on {branch or 'no branch'}, and a sync works on {BRANCH}. Run "
+            f"`git fetch {REMOTE} {BRANCH}:{BRANCH}` and `git switch {BRANCH}` in the vault, "
+            "merge what the other branch holds, then sync again"
         )
     merging = _rev(root, "MERGE_HEAD") is not None
     if merging:
-        _finish_tasks(root, merge_task)
-    changed = _changed(root)
+        _finish_merge(root, merge_task)
+    changed, nested = _changed(root)
     if _ignore_conversations(root, changed):
-        changed = _changed(root)
+        changed, nested = _changed(root)
     if has_remote and (large := _too_large(root, changed)):
         raise VaultGitError(
             "GitHub refuses files over 100 MB. Nothing was committed. Move these "
@@ -313,53 +326,245 @@ def _commit(root: Path, has_remote: bool, merge_task: MergeTask) -> int:
             stdin="\0".join(changed) + "\0",
         )
     if not merging and _run(root, "diff", "--cached", "--quiet").returncode == 0:
-        return 0
+        return 0, nested
     _git(root, "commit", "-q", "-m", f"weave sync from {socket.gethostname()}")
-    return len(changed)
+    return len(changed), nested
 
 
-def _fetch(root: Path) -> None:
+def _fetch(root: Path) -> str | None:
+    """The remote's ``main`` as it is now; None when it has none."""
+    seen = _seen(root)
     try:
         _git(root, "ls-remote", REMOTE, BRANCH, network=True, limit=ANSWER_TIMEOUT)
-        _git(root, "fetch", "-q", "--no-tags", "--prune", REMOTE, network=True)
+        _git(
+            root, "fetch", "-q", "--no-tags", "--prune", REMOTE, _FETCH_MAIN, _FETCH_CONFLICTS,
+            network=True,
+        )
     except VaultGitError as exc:
         raise VaultGitError(
             f"{exc}\nYour changes are committed and go out with the next sync."
         ) from exc
+    return _take_remote(root, seen)
+
+
+def _seen(root: Path) -> str | None:
+    """The remote's ``main`` at the last sync, or as the clone brought it. Asked
+    before a fetch, which moves git's own record of it."""
+    if not _rev(root, _SEEN) and (cloned := _rev(root, _REMOTE_REF)):
+        _git(root, "update-ref", _SEEN, cloned)
+    return _rev(root, _SEEN)
+
+
+def _take_remote(root: Path, seen: str | None) -> str | None:
+    """The ``main`` that a fetch brought. Raises when it dropped commits that
+    this vault still has: someone took them out, and a push would bring them
+    back. ``_SEEN`` stays then, so that every later sync stops here too."""
+    theirs, ours = _rev(root, _REMOTE_REF), _rev(root, "HEAD")
+    if theirs is None or theirs == _rev(root, _SEEN):
+        return theirs
+    if seen and ours and not _is_ancestor(root, seen, theirs) and _is_ancestor(root, seen, ours):
+        raise VaultGitError(
+            f"the remote's {BRANCH} was rewritten: commits that this vault has are gone from "
+            "it. Nothing was pushed, because that would bring back what was taken out. "
+            "To go on: move the vault's folder away, clone the remote in its place, run "
+            "`weave index`, and copy in what was only here. In the old folder, "
+            f"`git diff --stat {_SEEN} {BRANCH}` lists that"
+        )
+    _git(root, "update-ref", _SEEN, theirs)
+    return theirs
+
+
+# --- Combining two sides ---
+
+# What git calls a path's version: its mode and blob. Mode 0 is no file.
+_Version = str
+
+
+def _gone(version: _Version) -> bool:
+    return version.startswith("000000 ")
+
+
+def _changes(root: Path, old: str, new: str) -> dict[str, tuple[_Version, _Version]]:
+    """Each path that differs between two commits, with both versions."""
+    raw = _git(root, "diff", "--raw", "-z", "--no-renames", "--no-abbrev", old, new).split("\0")
+    changes = {}
+    for meta, path in zip(raw[::2], raw[1::2]):
+        old_mode, new_mode, old_blob, new_blob, _ = meta[1:].split(" ")
+        changes[path] = (f"{old_mode} {old_blob}", f"{new_mode} {new_blob}")
+    return changes
+
+
+@dataclass
+class _Combined:
+    base: str
+    files: dict[str, _Version] = field(default_factory=dict)  # what changes since base
+    conflicts: dict[str, str] = field(default_factory=dict)  # path to reason
+    # Paths that belong to the outcome for another path.
+    along: dict[str, list[str]] = field(default_factory=dict)
 
 
 def _merge(root: Path, ours: str, theirs: str, merge_task: MergeTask) -> str:
-    """The commit that combines both sides, built outside the working tree.
-
-    The one place where two versions of a vault file meet: ``.gitattributes``
-    settles the append-only files, ``merge_task`` the task notes, git's
-    three-way merge the rest, and what is left raises.
-    """
-    merged = _run(
-        root, "merge-tree", "--write-tree", "-z", "--name-only", "--no-messages",
-        ours, theirs, ok=(0, 1),
-    )
-    tree, *names = merged.stdout.rstrip("\0").split("\0")
-    conflicts = dict.fromkeys(names, "")
-    changed_by_both = set(_diff(root, ours, tree)) & set(_diff(root, theirs, tree))
-    tasks: dict[str, str] = {}
-    for path in filter(_is_task, sorted(changed_by_both | conflicts.keys())):
-        try:
-            tasks[path] = _merge_task(root, path, ours, theirs, merge_task)
-            conflicts.pop(path, None)
-        except ValueError as exc:
-            conflicts[path] = str(exc)
+    """The commit that combines both sides, built outside the working tree."""
+    combined = _combine(root, ours, theirs, merge_task)
+    conflicts = combined.conflicts
     if not conflicts:
-        if tasks:
-            tree = _replace_files(root, tree, tasks)
-        message = f"Merge {REMOTE}/{BRANCH}"
         commit = _git(
-            root, "commit-tree", tree, "-p", ours, "-p", theirs, "-m", message
+            root, "commit-tree", _tree(root, combined.files, combined.base),
+            "-p", ours, "-p", theirs, "-m", f"Merge {REMOTE}/{BRANCH}",
         ).strip()
         conflicts = _broken_by_merge(root, commit, theirs)
         if not conflicts:
             return commit
-    raise MergeConflict(conflicts, *_push_aside(root, ours, theirs))
+    options = [*_identity(root), "merge.directoryRenames=false"]
+    raise MergeConflict(
+        conflicts, *_push_aside(root, ours, theirs), [f"-c {option}" for option in options]
+    )
+
+
+def _combine(root: Path, ours: str, theirs: str, merge_task: MergeTask) -> _Combined:
+    """The one place where two versions of a vault file meet.
+
+    A path that one side changed comes from that side. Where both did,
+    ``merge_task`` settles the task notes, ``.gitattributes`` the append-only
+    files and git's three-way merge the rest. Git sees only those paths: it takes
+    a note for a renamed one when the texts are alike, and would then put the
+    edit of one note into another. Here a note that moved is known by its id.
+    """
+    base = _merge_base(root, ours, theirs)
+    if not base:
+        raise VaultGitError(
+            f"this vault and the remote's {BRANCH} have no common history, so they do not "
+            "merge. Nothing was pushed. Clone the remote into a new folder, and copy in "
+            "the files that are only here"
+        )
+    mine, other = _changes(root, base, ours), _changes(root, base, theirs)
+    done = _Combined(base)
+    _make_room_for_sources(root, ours, theirs, mine, other, done.along)
+    for path in _file_and_folder(mine, other):
+        done.conflicts[path] = "a file on one side and a folder on the other"
+
+    both: dict[str, tuple[_Version, _Version, _Version]] = {}
+    for path in dict.fromkeys([*other, *mine]):
+        old = (mine.get(path) or other[path])[0]
+        a, b = (side[path][1] if path in side else old for side in (mine, other))
+        if a == b or b == old:
+            done.files[path] = a
+        elif a == old:
+            done.files[path] = b
+        elif not (_gone(a) or _gone(b)):
+            both[path] = (old, a, b)
+        else:
+            side, commit = (mine, ours) if _gone(a) else (other, theirs)
+            moved = _moved_to(root, path, old, side, commit)
+            if not moved or moved in (other if side is mine else mine):
+                done.conflicts[path] = "changed on one side and removed on the other"
+                continue
+            done.files[path] = side[path][1]
+            done.along[path] = [moved]
+            there = side[moved][1]
+            both[moved] = (old, there, b) if side is mine else (old, a, there)
+
+    for path in filter(_is_task, list(both)):
+        texts = [_text(root, version) for version in both.pop(path)]
+        try:
+            done.files[path] = _blob(root, merge_task(*texts))
+        except ValueError as exc:
+            done.conflicts[path] = str(exc)
+    if both:
+        # The three sides with nothing but these paths in them.
+        sides: list[str] = []
+        for n in range(3):
+            tree = _tree(root, {path: versions[n] for path, versions in both.items()})
+            parent = ["-p", sides[0]] if sides else []
+            sides.append(_git(root, "commit-tree", tree, *parent, "-m", "one side").strip())
+        merged = _run(
+            root, "merge-tree", "--write-tree", "-z", "--name-only", "--no-messages",
+            *sides[1:], ok=(0, 1),
+        )
+        tree, *names = merged.stdout.rstrip("\0").split("\0")
+        for entry in filter(None, _git(root, "ls-tree", "-r", "-z", tree).split("\0")):
+            meta, path = entry.split("\t", 1)
+            mode, _, blob = meta.split(" ")
+            done.files[path] = f"{mode} {blob}"
+        done.conflicts.update(dict.fromkeys(names, ""))
+    return done
+
+
+def _merge_base(root: Path, ours: str, theirs: str) -> str:
+    return _run(root, "merge-base", ours, theirs, ok=(0, 1)).stdout.strip()
+
+
+def _file_and_folder(mine: dict, other: dict) -> set[str]:
+    """Paths that are a file on one side and a folder on the other."""
+    files = [{path for path, (_, new) in side.items() if not _gone(new)} for side in (mine, other)]
+    folders = [{str(up) for path in side for up in PurePosixPath(path).parents} for side in files]
+    return (files[0] & folders[1]) | (files[1] & folders[0])
+
+
+def _moved_to(root: Path, path: str, old: _Version, side: dict, commit: str) -> str:
+    """Where ``side`` moved the file that it removed at ``path``; ``""`` when it did
+    not. A note keeps its id. Any other file must be the same, name and text."""
+    added = {new_path: new for new_path, (was, new) in side.items() if _gone(was)}
+    note_id = _note(_text(root, old)).get("id") if path.endswith(".md") else None
+    if note_id:
+        found = [
+            name for name in _holding(root, str(note_id), commit)
+            if name in added and _note(_text(root, added[name])).get("id") == note_id
+        ]
+    else:
+        name = PurePosixPath(path).name
+        found = [p for p, new in added.items() if new == old and PurePosixPath(p).name == name]
+        if not _text(root, old):
+            found = []  # empty files are all the same
+    return found[0] if len(found) == 1 else ""
+
+
+def _make_room_for_sources(
+    root: Path, ours: str, theirs: str, mine: dict, other: dict, along: dict[str, list[str]]
+) -> None:
+    """Two sides can each add a source under one title, and so at one path. They
+    are two notes: the remote's stays, and ours moves to a free name in ``mine``,
+    with the files beside it. The links that our notes hold follow it."""
+    for path in sorted(mine.keys() & other.keys()):
+        if not path.endswith(".md") or path not in mine:
+            continue
+        (old, a), (_, b) = mine[path], other[path]
+        if not _gone(old) or a == b:
+            continue
+        notes = [_note(_text(root, version)) for version in (a, b)]
+        if any(n.get("type") != "source" for n in notes) or notes[0].get("id") == notes[1].get("id"):
+            continue
+        # A folder of its own, or one flat file.
+        folder = path.endswith("/source.md")
+        stem, end = path.removesuffix("/source.md" if folder else ".md"), "/" if folder else ".md"
+        n = 1
+        while any(
+            _git(root, "ls-tree", commit, "--", f"{stem}-{n}{end}".rstrip("/"))
+            for commit in (ours, theirs)
+        ):
+            n += 1
+        moving = [
+            p for p, (was, new) in mine.items()
+            if (p.startswith(stem + end) if folder else p == path) and _gone(was) and not _gone(new)
+        ]
+        link = re.compile(re.escape(f"[[{stem}") + (r"(?=/)" if folder else r"(?=\.md|[\]|#])"))
+        naming = [p for p in _holding(root, f"[[{stem}", ours) if p in mine]
+        for p in naming:
+            text = link.sub(lambda _: f"[[{stem}-{n}", _text(root, mine[p][1]))
+            mine[p] = (mine[p][0], _blob(root, text))
+        for p in moving:
+            mine[f"{stem}-{n}{p.removeprefix(stem)}"] = mine.pop(p)
+        along[path] = [*moving, *(f"{stem}-{n}{p.removeprefix(stem)}" for p in moving), *naming]
+
+
+def _holding(root: Path, words: str, commit: str) -> list[str]:
+    """The notes in ``commit`` that hold ``words``."""
+    found = _run(root, "grep", "-l", "-z", "-F", "-e", words, commit, "--", "*.md", ok=(0, 1))
+    return [name.partition(":")[2] for name in found.stdout.split("\0") if name]
+
+
+def _note(text: str) -> dict:
+    return parse_frontmatter(text)[0]
 
 
 def _is_task(path: str) -> bool:
@@ -367,38 +572,62 @@ def _is_task(path: str) -> bool:
     return name.suffix == ".md" and TASK_ID_RE.fullmatch(name.stem) is not None
 
 
-def _merge_task(root: Path, path: str, ours: str, theirs: str, merge_task: MergeTask) -> str:
-    base = _git(root, "merge-base", ours, theirs).split()[0]
-    mine, other = _show(root, ours, path), _show(root, theirs, path)
-    if mine is None or other is None:
-        raise ValueError("changed on one side and removed on the other")
-    return merge_task(_show(root, base, path) or "", mine, other)
-
-
-def _finish_tasks(root: Path, merge_task: MergeTask) -> None:
-    """In a merge that someone started by hand, settle the task notes that git
-    left with conflict markers, also those already added. What does not
-    combine stays as it is."""
-    for path in filter(_is_task, _paths(root, "diff", "--name-only", "HEAD")):
+def _finish_merge(root: Path, merge_task: MergeTask) -> None:
+    """In a merge that someone started by hand, settle what a sync settles by
+    itself and git left open, and task notes that were added with conflict
+    markers. What does not combine stays as it is."""
+    theirs = _rev(root, "MERGE_HEAD")
+    if not _merge_base(root, "HEAD", theirs):
+        return
+    combined = _combine(root, "HEAD", theirs, merge_task)
+    left = set(_paths(root, "diff", "--name-only", "--diff-filter=U"))
+    for path in filter(_is_task, combined.files):
         live = root / path
         if live.exists() and _MARKER_RE.search(live.read_text(encoding="utf-8")):
-            with contextlib.suppress(ValueError):
-                merged = _merge_task(root, path, "HEAD", "MERGE_HEAD", merge_task)
-                atomic_write_text(live, merged)
-                _git(root, "add", "--", path)
+            left.add(path)
+    settled: dict[str, _Version] = {}
+    for path in left - combined.conflicts.keys():
+        for name in (path, *combined.along.get(path, [])):
+            if name not in combined.conflicts:
+                settled[name] = combined.files.get(name, _NO_FILE)
+    if not settled:
+        return
+    _set_entries(root, settled)
+    for path in settled:
+        if _gone(settled[path]):
+            _remove(root, path)
+    present = [path for path, version in settled.items() if not _gone(version)]
+    _git(root, "checkout-index", "-f", "-q", "-z", "--stdin", stdin=_nul(present))
 
 
-def _replace_files(root: Path, tree: str, files: dict[str, str]) -> str:
-    """``tree`` with the text of ``files`` put in place of what it holds."""
-    entries = []
-    for path, text in files.items():
-        blob = _git(root, "hash-object", "-w", "--stdin", stdin=text).strip()
-        entries.append(f"100644 {blob}\t{path}\0")
+_NO_FILE: _Version = f"000000 {'0' * 40}"
+
+
+def _tree(root: Path, files: dict[str, _Version], base: str = "") -> str:
+    """The tree of ``base``, or an empty one, with ``files`` put into it."""
     with tempfile.TemporaryDirectory() as folder:
         index = str(Path(folder, "index"))
-        _git(root, "read-tree", tree, index=index)
-        _git(root, "update-index", "-z", "--index-info", stdin="".join(entries), index=index)
+        _git(root, "read-tree", base or "--empty", index=index)
+        _set_entries(root, files, index=index)
         return _git(root, "write-tree", index=index).strip()
+
+
+def _set_entries(root: Path, files: dict[str, _Version], **kwargs) -> None:
+    # Removals first: a folder can take the place of a file.
+    lines = sorted(f"{version}\t{path}" for path, version in files.items())
+    _git(root, "update-index", "-z", "--index-info", stdin=_nul(lines), **kwargs)
+
+
+def _blob(root: Path, text: str) -> _Version:
+    return f"100644 {_git(root, 'hash-object', '-w', '--stdin', stdin=text).strip()}"
+
+
+def _text(root: Path, version: _Version) -> str:
+    return "" if _gone(version) else _git(root, "cat-file", "blob", version.split(" ")[1])
+
+
+def _nul(items: list[str]) -> str:
+    return "".join(f"{item}\0" for item in items)
 
 
 def _broken_by_merge(root: Path, tip: str, theirs: str) -> dict[str, str]:
@@ -415,6 +644,8 @@ def _broken_by_merge(root: Path, tip: str, theirs: str) -> dict[str, str]:
             if text is None:
                 continue
             sides = [_show(root, f"{merge}^{n}", path) or "" for n in (1, 2)]
+            if not any(sides):
+                continue  # a note that the merge moved
             markers = set(_MARKER_RE.findall(text))
             if any(markers - set(_MARKER_RE.findall(side)) for side in sides):
                 broken[path] = "it holds a conflict marker"
@@ -508,6 +739,14 @@ def _advance(root: Path, target: str) -> str:
     return "" if moved.returncode == 0 else moved.stderr.strip()
 
 
+def _remove(root: Path, path: str) -> None:
+    """Remove a live file, and the folders that are empty then."""
+    (root / path).unlink(missing_ok=True)
+    with contextlib.suppress(OSError):
+        for folder in PurePosixPath(path).parents[:-1]:
+            (root / folder).rmdir()
+
+
 def _push(root: Path, refspec: str) -> str:
     """Push ``refspec``; what git said when that failed, else ``""``."""
     pushed = _run(root, "push", "-q", REMOTE, refspec, network=True)
@@ -536,8 +775,9 @@ def _check_unpushed_sizes(root: Path) -> None:
 # --- Files and rules ---
 
 
-def _changed(root: Path) -> list[str]:
-    """Vault-relative paths of every change git would commit."""
+def _changed(root: Path) -> tuple[list[str], list[str]]:
+    """Vault-relative paths of every change git would commit, and of the
+    repositories inside the vault, whose files it does not see."""
     out = _git(root, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all")
     entries = [e for e in out.split("\0") if e]
     unmerged = [e[3:] for e in entries if "U" in e[:2] or e[:2] in ("AA", "DD")]
@@ -546,7 +786,8 @@ def _changed(root: Path) -> list[str]:
             "a merge in the vault is not finished. Resolve these files and "
             "`git add` them, then sync again:\n  " + "\n  ".join(unmerged)
         )
-    return [e[3:] for e in entries]
+    paths = [e[3:] for e in entries]
+    return [p for p in paths if not p.endswith("/")], [p for p in paths if p.endswith("/")]
 
 
 def _too_large(root: Path, paths: list[str]) -> list[str]:
@@ -734,9 +975,7 @@ def _run(
         env["GIT_SSH_COMMAND"] = f"{ssh} -o BatchMode=yes -o ConnectTimeout=15"
         options += ["http.lowSpeedLimit=1", "http.lowSpeedTime=30"]
     if args[0] in ("commit", "commit-tree", "merge"):
-        for key, fallback in (("user.name", "thinkweave"), ("user.email", "thinkweave@localhost")):
-            if not _config(root, key, env):
-                options.append(f"{key}={fallback}")
+        options += _identity(root, env)
     command = ["git", *(part for o in options for part in ("-c", o)), *args]
     limit = limit or (NETWORK_TIMEOUT if network else LOCAL_TIMEOUT)
     with subprocess.Popen(
@@ -766,7 +1005,13 @@ def _run(
     return done
 
 
-def _config(root: Path, key: str, env: dict[str, str]) -> str:
+def _identity(root: Path, env: dict[str, str] | None = None) -> list[str]:
+    """The settings that name a committer where the machine names none."""
+    fallback = {"user.name": "thinkweave", "user.email": "thinkweave@localhost"}
+    return [f"{key}={value}" for key, value in fallback.items() if not _config(root, key, env)]
+
+
+def _config(root: Path, key: str, env: dict[str, str] | None) -> str:
     return subprocess.run(
         ["git", "config", "--get", key], cwd=root, env=env, capture_output=True, text=True
     ).stdout.strip()

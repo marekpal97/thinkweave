@@ -9,6 +9,10 @@ container.
 from __future__ import annotations
 
 import os
+import re
+import subprocess
+
+import pytest
 
 from tests.conftest import SESSION, Machine, run_git, vault_note as note
 
@@ -113,7 +117,7 @@ def test_a_file_written_during_the_merge_is_kept(pair):
     live = other.vault / "verdicts.jsonl"
     # A session appends to the ledger once, while the merge runs.
     other.fake_git(
-        f"case \"$*\" in *merge-tree*) [ -e '{other.bin}/done' ] || "
+        f"case \"$*\" in *write-tree*) [ -e '{other.bin}/done' ] || "
         f"{{ touch '{other.bin}/done'; echo '{{\"from\": \"live\"}}' >> '{live}'; }};; esac\n"
         'exec "$REAL" "$@"'
     )
@@ -138,6 +142,86 @@ def test_syncs_at_the_same_time_all_arrive(pair, remote):
 
     files = run_git("ls-tree", "-r", "--name-only", "main", cwd=remote)
     assert all(f"at-once-{i}.md" in files for i in range(4))
+
+
+def test_a_repository_inside_the_vault_is_named(pair):
+    laptop, _ = pair
+    laptop.write("projects/demo/clone/x.md", "x\n")
+    run_git("init", "-q", str(laptop.vault / "projects/demo/clone"), cwd=laptop.vault)
+    laptop.write(f"{SESSION}/more.md", note("n-00000005", "More"))
+    for committed in (1, 0):
+        out = laptop.weave("sync")
+        assert f"Committed: {committed}" in out and "not saved: projects/demo/clone/" in out
+    assert "not saved: projects/demo/clone/" in laptop.weave("start", "--project", "demo")
+    assert f"{SESSION}/more.md" in laptop.tracked()
+
+
+def test_a_clone_of_one_other_branch_reaches_main_as_the_message_says(pair, remote, tmp_path):
+    laptop, _ = pair
+    run_git("branch", "topic", "main", cwd=remote)
+    third = Machine(tmp_path / "third")
+    run_git(
+        "clone", "-q", "--single-branch", "-b", "topic", remote.as_uri(), str(third.vault),
+        cwd=tmp_path,
+    )
+    out = third.weave("sync", fails=True)
+    for command in re.findall(r"`(git [^`]+)`", out):
+        subprocess.run(command, shell=True, cwd=third.vault, check=True)
+    laptop.write(f"{SESSION}/more.md", note("n-00000005", "More"))
+    laptop.weave("sync")
+
+    third.weave("sync")
+    assert (third.vault / SESSION / "more.md").exists()
+
+
+# --- A remote whose history is not ours ---
+
+
+def rewrite(remote, tmp_path, *, root: bool) -> None:
+    """Take found.md out of the remote's history, as after a leak."""
+    clone = tmp_path / "rewriter"
+    run_git("clone", "-q", str(remote), str(clone), cwd=tmp_path)
+    identity = ("-c", "user.name=x", "-c", "user.email=x@x")
+    if root:
+        run_git("checkout", "-q", "--orphan", "clean", cwd=clone)
+    else:
+        run_git("reset", "-q", "--soft", "HEAD~1", cwd=clone)
+    run_git("rm", "-qf", f"{SESSION}/secret.md", cwd=clone)
+    run_git(*identity, "commit", "-q", "--allow-empty", "-m", "clean", cwd=clone)
+    run_git("push", "-qf", "origin", "HEAD:main", cwd=clone)
+
+
+@pytest.mark.parametrize("root", [True, False])
+@pytest.mark.parametrize("fetched_by_hand", [True, False])
+def test_history_that_was_taken_out_is_not_pushed_back(pair, remote, tmp_path, root, fetched_by_hand):
+    laptop, other = pair
+    laptop.write(f"{SESSION}/secret.md", note("n-00000005", "Secret"))
+    laptop.weave("sync")
+    other.weave("sync")
+    rewrite(remote, tmp_path, root=root)
+    main = run_git("rev-parse", "main", cwd=remote)
+    other.write(f"{SESSION}/mine.md", note("n-00000006", "Mine"))
+    if fetched_by_hand:
+        other.git("fetch", "-q")
+
+    for _ in range(2):  # and it does not wear off
+        assert "was rewritten" in other.weave("sync", fails=True)
+    assert run_git("for-each-ref", "--format=%(refname) %(objectname)", cwd=remote) == (
+        f"refs/heads/main {main}"
+    )
+    # The command that the message names lists what is only here.
+    assert "mine.md" in other.git("diff", "--stat", "refs/weave/remote", "main")
+
+
+def test_a_vault_with_a_history_of_its_own_is_told_to_clone(pair, remote, tmp_path):
+    third = Machine(tmp_path / "third")
+    third.vault.mkdir()
+    third.weave("init")
+    third.weave("sync", "setup", "--remote", str(remote))
+    main = run_git("rev-parse", "main", cwd=remote)
+    out = third.weave("sync", fails=True)
+    assert "no common history" in out and "Clone the remote" in out
+    assert run_git("branch", "--format=%(objectname)", cwd=remote) == main
 
 
 # --- When a sync cannot finish ---
