@@ -120,6 +120,50 @@ def test_a_malformed_round_is_a_conflict():
         merge_task_notes(task(A), task(A, C), broken)
 
 
+NOTES = "## Owner notes\n\nMind the budget.\n\n"
+
+
+def owned(text: str, *, before: str = "", after: str = "") -> str:
+    """A task note with text that someone wrote around its ledger."""
+    return text.replace("## Rounds", before + "## Rounds") + after
+
+
+def test_text_around_the_rounds_survives_from_the_side_that_wrote_it():
+    ours = owned(task(A, B), before=NOTES)
+    assert merge_task_notes(task(A), ours, task(A, C)) == owned(task(A, C, B), before=NOTES)
+    theirs = owned(task(A, C), after="\n## Later\n\nAsk again.\n")
+    assert merge_task_notes(task(A), task(A, B), theirs) == owned(
+        task(A, C, B), after="\n## Later\n\nAsk again.\n"
+    )
+
+
+def test_text_around_the_rounds_that_one_side_removed_stays_removed():
+    base = owned(task(A), before=NOTES)
+    assert merge_task_notes(base, task(A), owned(task(A, B), before=NOTES)) == task(A, B)
+
+
+def test_text_around_the_rounds_changed_on_both_sides_is_a_conflict():
+    ours, theirs = (owned(task(A), before=NOTES + word + "\n\n") for word in ("One", "Two"))
+    with pytest.raises(ValueError, match="text around its rounds"):
+        merge_task_notes(task(A), ours, theirs)
+
+
+@pytest.mark.parametrize("at", ["between", "under"])
+def test_text_among_the_ledger_lines_is_a_conflict(at):
+    ours = task(A, B).replace(line(B), f"\nA remark.\n\n{line(B)}" if at == "between" else line(B))
+    if at == "under":
+        ours = ours.replace(line(A), line(A) + "\n  a remark")
+    with pytest.raises(ValueError, match="between its ledger lines"):
+        merge_task_notes(task(A), ours, task(A, C))
+
+
+def test_a_ledger_line_that_someone_changed_is_not_lost():
+    remark = task(A, B).replace(line(A), line(A) + " · see the mail")
+    assert merge_task_notes(task(A), remark, task(A, C)) == task(A, C, B).replace(
+        line(A), line(A) + " · see the mail"
+    )
+
+
 # --- Two machines ---
 
 

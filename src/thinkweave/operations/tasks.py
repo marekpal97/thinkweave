@@ -1665,17 +1665,20 @@ def merge_task_notes(base: str, ours: str, theirs: str) -> str:
 
     A round is known by its session ref: one that a side added stays, and one
     that a side removed goes. List fields combine item by item, and any other
-    field comes from the side that changed it. Each ledger line comes from the
-    side its round comes from, because its links need an index that has not
-    seen the other side's notes yet. Raises ``ValueError`` naming what both
+    field comes from the side that changed it, as does the text that someone wrote
+    around the ledger. Each ledger line comes from the side its round comes from,
+    because its links need an index that has not seen the other side's notes yet.
+    Raises ``ValueError`` naming what both
     sides changed differently.
     """
-    base_fm, base_rounds = _read_ledger(base)
-    our_fm, our_rounds = _read_ledger(ours)
-    their_fm, their_rounds = _read_ledger(theirs)
+    base_fm, base_rounds, base_text = _read_ledger(base)
+    our_fm, our_rounds, our_text = _read_ledger(ours)
+    their_fm, their_rounds, their_text = _read_ledger(theirs)
     clashes: list[str] = []
 
     def pick(what: str, versions: tuple, compared: tuple | None = None):
+        if versions[2] == versions[0]:
+            return versions[1]
         old, mine, other = compared or versions
         if mine in (old, other):
             return versions[2]
@@ -1701,33 +1704,50 @@ def merge_task_notes(base: str, ours: str, theirs: str) -> str:
     lines: list[str] = []
     for ref in dict.fromkeys([*their_rounds, *our_rounds]):
         versions = tuple(r.get(ref, []) for r in (base_rounds, our_rounds, their_rounds))
-        compared = tuple([entry for entry, _line in version] for version in versions)
+        # The links in a line are weave's to write, and differ from machine to machine.
+        compared = tuple(
+            [(entry, re.sub(r"\[\[.*?\]\]|`.*?`", "", line)) for entry, line in version]
+            for version in versions
+        )
         what = f"the round of {ref.value}" if ref else "a round with no session ref"
         for entry, line in pick(what, versions, compared):
             rounds.append(entry)
             lines.append(line)
+    before, after = pick("the text around its rounds", (base_text, our_text, their_text))
     if clashes:
         raise ValueError("both sides changed " + ", ".join(clashes))
-    return render_frontmatter({**merged, "rounds": rounds}) + "\n\n" + _ledger_text(lines)
+    ledger = _ledger_text(lines).removeprefix("## Rounds\n\n")
+    return render_frontmatter({**merged, "rounds": rounds}) + f"\n\n{before}\n\n{ledger}{after}"
 
 
-def _read_ledger(text: str) -> tuple[dict, dict[SessionRef | None, list[tuple[dict, str]]]]:
-    """A task note's fields, and its rounds by session ref, each with its
-    ledger line. Rounds without a ref share one entry. A malformed round
-    raises ``ValueError``."""
+def _read_ledger(
+    text: str,
+) -> tuple[dict, dict[SessionRef | None, list[tuple[dict, str]]], tuple[str, str]]:
+    """A task note's fields, its rounds by session ref, each with its ledger
+    line, and the text before and after those lines. Rounds without a ref share
+    one entry. A malformed round, and text between two lines, raise
+    ``ValueError``."""
     fm, body = parse_frontmatter(text)
     rounds = fm.pop("rounds", None) or []
-    lines = re.split(
-        r"^- (?=(?:session|devloop|dispatch) )", strip_section(body, "## See Also"),
-        flags=re.MULTILINE,
-    )[1:]
+    before, *parts = re.split(
+        r"^(?:- (?=(?:session|devloop|dispatch) )|_No rounds yet\._$)",
+        strip_section(body, "## See Also"), flags=re.MULTILINE,
+    )
+    after = ""
+    if parts:
+        last, _, after = parts[-1].partition("\n")
+        parts[-1] = last
+        after = f"\n{after.strip()}\n" if after.strip() else ""
+    if any("\n" in part.strip() for part in parts):
+        raise ValueError("text stands between its ledger lines")
+    lines = [part for part in parts if part.strip()]
     if len(lines) != len(rounds):
         raise ValueError("its ledger lines do not match its rounds")
     ledger: dict[SessionRef | None, list[tuple[dict, str]]] = {}
     for entry, line in zip(rounds, lines):
         ref = Round.from_dict(entry, grain=str(fm.get("grain"))).session_ref
         ledger.setdefault(ref, []).append((entry, "- " + line.rstrip()))
-    return fm, ledger
+    return fm, ledger, (before.strip(), after)
 
 
 # ---------------------------------------------------------------------------
