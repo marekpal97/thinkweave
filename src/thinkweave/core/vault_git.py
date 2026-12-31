@@ -77,9 +77,10 @@ NETWORK_TIMEOUT = 600
 ANSWER_TIMEOUT = 20
 # Two syncs that overlap on such a drive take up to 45 seconds each.
 LOCK_WAIT = 120
-# What a pull needs after its fetch, on 17,000 notes on a Windows drive mount.
-APPLY_SECONDS = 1.6
-APPLY_SECONDS_PER_FILE = 0.02
+# What a pull needs after its fetch, on 17,000 notes on a Windows drive mount:
+# the slowest runs with 3, 30 and 100 edited notes took 3.6, 4.7 and 5.7.
+APPLY_SECONDS = 3.5
+APPLY_SECONDS_PER_FILE = 0.04
 
 # How often a sync starts again when a file, or the remote, changes meanwhile.
 MAX_ROUNDS = 5
