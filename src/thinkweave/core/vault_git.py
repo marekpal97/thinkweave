@@ -726,6 +726,10 @@ def _advance(root: Path, ours: str | None, target: str) -> str:
     """
     git_dir = _git_dir(root)
     lock, index, start = git_dir / "index.lock", git_dir / "weave-index", ours or _EMPTY_TREE
+    # Git would write a file again that someone moved or removed.
+    for path, versions in _changes(root, start, target).items():
+        if not any(map(_gone, versions)) and not os.path.lexists(root / path):
+            return f"{path} is gone here and changed on the remote"
     try:
         with open(lock, "x", encoding="utf-8") as mark:
             mark.write(_OUR_LOCK)

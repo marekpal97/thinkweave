@@ -415,6 +415,19 @@ def test_an_edit_of_a_note_that_the_other_side_moved_is_a_conflict(pair, mover):
         assert "moved" in (machine.vault / NEW).read_text()
 
 
+def test_a_note_removed_while_a_sync_runs_does_not_come_back(pair):
+    laptop, other = pair
+    laptop.write(OLD, vault_note("n-0000000a", "Old") + BODY)
+    laptop.weave("sync")
+    other.weave("sync")
+    laptop.write(OLD, vault_note("n-0000000a", "Old") + BODY + "heron\n")
+    laptop.weave("sync")
+    other.fake_git(f'case "$*" in *" fetch "*) rm -f "{other.vault / OLD}";; esac\nexec "$REAL" "$@"')
+
+    assert f"conflict: {OLD} (changed on one side and removed" in other.weave("sync", fails=True)
+    assert not (other.vault / OLD).exists()
+
+
 def test_a_note_that_each_side_moved_elsewhere_is_a_conflict(pair, remote):
     old = vault_note("n-0000000a", "Old") + BODY
     pair[0].write(OLD, old)

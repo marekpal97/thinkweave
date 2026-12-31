@@ -189,6 +189,23 @@ def test_a_remote_that_takes_a_second_is_pulled(pair, product):
     assert (other.vault / NEWS).exists(), hooks_log(other)
 
 
+@pytest.mark.parametrize("moved_to", ["projects/demo/moved.md", ""])
+def test_a_start_does_not_undo_a_move_or_removal(pair, moved_to):
+    laptop, other = pair
+    news(laptop)
+    other.weave("sync")
+    news(laptop, "Quagga returns again")
+    text = (other.vault / NEWS).read_text()
+    (other.vault / NEWS).unlink()
+    if moved_to:
+        other.write(moved_to, text)
+    start(other)
+
+    assert f"{NEWS} is gone here and changed on the remote" in hooks_log(other)
+    assert not (other.vault / NEWS).exists()
+    assert f"conflict: {NEWS}" in other.weave("sync", fails=True)
+
+
 def test_an_index_in_use_does_not_hold_a_start(pair):
     laptop, other = pair
     news(laptop)
