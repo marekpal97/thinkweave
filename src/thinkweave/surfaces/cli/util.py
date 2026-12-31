@@ -51,6 +51,8 @@ def cmd_config(args: argparse.Namespace) -> None:
     print(f"config_exists: {'yes' if cfg_path.exists() else 'no'}")
     print(f"vault_root: {cfg.vault_root}")
     print(f"initialized: {'yes' if is_vault_initialized(cfg) else 'no'}")
+    print(f"weave_dir: {cfg.weave_dir}")
+    print(f"rsi_rail: {cfg.rsi_rail or ''}")
 
 
 def cmd_session_id(args: argparse.Namespace) -> None:
