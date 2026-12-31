@@ -10,17 +10,23 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
 import thinkweave
-from tests.conftest import Machine, read_jsonl, run_git, vault_note
+from tests.conftest import (
+    Machine,
+    read_jsonl,
+    run_git,
+    session_key as key,
+    session_note as note_of,
+    vault_note,
+)
 from thinkweave.core.config import Config
 from thinkweave.core.task_contract import _ROUND_CHECKERS
-from thinkweave.core.vault import VaultManager, find_session_note_by_source, read_session_fm
+from thinkweave.core.vault import read_session_fm
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -30,26 +36,6 @@ def laptop(laptop: Machine) -> Machine:
     laptop.env["THINKWEAVE_PROJECT"] = "demo"
     laptop.weave("index")
     return laptop
-
-
-def key(output: str) -> str:
-    return re.search(r"^Session: (\S+)$", output, re.MULTILINE)[1]
-
-
-def note_of(machine: Machine, session: str) -> Path | None:
-    return find_session_note_by_source(
-        VaultManager(config=Config(vault_root=machine.vault)), session
-    )
-
-
-def hook(machine: Machine, event: str, **payload) -> dict:
-    """Fire one hook the way a harness does; its reply."""
-    done = subprocess.run(
-        [sys.executable, "-m", "thinkweave.surfaces.hooks.handler", event],
-        env=machine.env, input=json.dumps(payload), capture_output=True, text=True, timeout=60,
-    )
-    assert done.returncode == 0, done.stderr
-    return json.loads(done.stdout)
 
 
 def rail(machine: Machine, tmp_path: Path, pin: str = "") -> Path:
@@ -96,8 +82,8 @@ def test_a_named_product_does_not_take_the_id_of_the_one_around_it(laptop):
 
 def test_it_joins_the_session_that_hooks_opened(laptop, tmp_path):
     laptop.env["CLAUDE_CODE_SESSION_ID"] = "hooked"
-    hook(laptop, "session_start", session_id="hooked", source="startup", cwd=str(tmp_path))
-    hook(laptop, "user_prompt_submit", session_id="hooked", prompt="hello", cwd=str(tmp_path))
+    laptop.hook("session_start", session_id="hooked", source="startup", cwd=str(tmp_path))
+    laptop.hook("user_prompt_submit", session_id="hooked", prompt="hello", cwd=str(tmp_path))
 
     assert key(laptop.weave("start")) == "hooked"
     assert len(list(laptop.vault.glob("projects/demo/sessions/hooked*"))) == 1
@@ -160,7 +146,7 @@ def test_it_serves_what_the_startup_hook_serves(laptop, tmp_path):
     (repo / "thinkweave" / "config.toml").write_text(
         '[context.startup]\nsections = ["decisions", "header"]\n'
     )
-    reply = hook(laptop, "session_start", session_id="h", source="startup", cwd=str(tmp_path))
+    reply = laptop.hook("session_start", session_id="h", source="startup", cwd=str(tmp_path))
     hooked = reply["hookSpecificOutput"]["additionalContext"]
     started = laptop.weave("start", "--harness", "claude-code").split("\n\n", 1)[1]
 
@@ -317,8 +303,8 @@ def test_a_wrong_vault_path_is_not_made_into_a_vault(laptop, tmp_path):
 
 def test_a_sync_copies_both_kinds_of_lines_and_keeps_the_buffer(pair, tmp_path):
     laptop, other = pair
-    hook(
-        laptop, "user_prompt_submit", session_id="live", prompt="Where is the zebra?",
+    laptop.hook(
+        "user_prompt_submit", session_id="live", prompt="Where is the zebra?",
         cwd=str(tmp_path / "demo"),
     )
     laptop.weave("search", "zebra", "--session", "live")

@@ -13,8 +13,13 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import Machine, read_jsonl, vault_note
-from tests.test_weave_start import hook, key, note_of
+from tests.conftest import (
+    Machine,
+    read_jsonl,
+    session_key as key,
+    session_note as note_of,
+    vault_note,
+)
 from thinkweave.core.vault import parse_frontmatter, read_session_fm
 from thinkweave.operations.transcript_prompts import typed_prompts
 
@@ -224,7 +229,7 @@ def test_every_harness_transcript_is_found_and_read(
 
 def test_the_prompts_of_a_hook_session_stay_as_the_hook_wrote_them(laptop, tmp_path):
     laptop.env["CLAUDE_CODE_SESSION_ID"] = "hooked"
-    hook(laptop, "user_prompt_submit", session_id="hooked", prompt="Count zebras", cwd=str(tmp_path))
+    laptop.hook("user_prompt_submit", session_id="hooked", prompt="Count zebras", cwd=str(tmp_path))
     add_source(laptop)
     extract(laptop, "hooked")
     report = wrap(laptop, "hooked", prompts=["another"])

@@ -9,8 +9,6 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-import subprocess
-import sys
 import time
 
 import pytest
@@ -31,29 +29,23 @@ def pair(pair: tuple[Machine, Machine]) -> tuple[Machine, Machine]:
     return pair
 
 
-def hook(machine: Machine, event: str, session: str, *, product: str = "", **payload) -> str:
-    """Fire one hook as ``product`` does; the context it returns."""
-    argv = ["--harness", product] if product else []
-    done = subprocess.run(
-        [sys.executable, "-m", "thinkweave.surfaces.hooks.handler", event, *argv],
-        env=machine.env | {"THINKWEAVE_HOOK_SPAWNED_AT": str(time.time() * 1000)},
-        input=json.dumps({"session_id": session, "cwd": str(machine.vault.parent)} | payload),
-        capture_output=True, text=True, timeout=60,
+def start(machine: Machine, session: str = "s", *, source: str = "startup", product: str = "") -> str:
+    """Fire the start hook as ``product`` does; the context it returns."""
+    reply = machine.hook(
+        "session_start", *(["--harness", product] if product else []),
+        session_id=session, source=source, cwd=str(machine.vault.parent),
     )
-    assert done.returncode == 0, done.stderr
-    reply = json.loads(done.stdout)
     assert "systemMessage" not in reply
     return reply.get("hookSpecificOutput", {}).get("additionalContext", "")
-
-
-def start(machine: Machine, session: str = "s", **payload) -> str:
-    return hook(machine, "session_start", session, source="startup", **payload)
 
 
 def work_and_wrap(machine: Machine, session: str, title: str) -> str:
     """One recorded session that saves one insight; what the wrap printed."""
     start(machine, session)
-    hook(machine, "user_prompt_submit", session, prompt=f"Tell me about {title}")
+    machine.hook(
+        "user_prompt_submit", session_id=session, prompt=f"Tell me about {title}",
+        cwd=str(machine.vault.parent),
+    )
     found = machine.vault.parent / f"{session}.json"
     found.write_text(json.dumps({"summary": f"On {title}.", "insights": [
         {"title": title, "body": "Seen twice.", "concepts": ["git", "testing"]}
@@ -131,7 +123,7 @@ def test_a_vault_outside_git_runs_no_git(laptop):
 def test_a_session_that_goes_on_does_not_pull(pair, source):
     laptop, other = pair
     news(laptop)
-    hook(other, "session_start", "s", source=source)
+    start(other, source=source)
     assert not (other.vault / NEWS).exists()
 
 

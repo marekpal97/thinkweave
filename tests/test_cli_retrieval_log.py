@@ -4,13 +4,16 @@ and ``weave search`` takes a date window."""
 from __future__ import annotations
 
 import sqlite3
-import subprocess
-import sys
 
 import pytest
 
-from tests.conftest import Machine, read_jsonl, vault_note
-from tests.test_weave_start import hook, key, note_of
+from tests.conftest import (
+    Machine,
+    read_jsonl,
+    session_key as key,
+    session_note as note_of,
+    vault_note,
+)
 
 
 @pytest.fixture
@@ -81,11 +84,11 @@ def test_without_a_session_reads_work_and_log_nothing(laptop):
 
 def test_with_hooks_a_read_in_the_shell_is_logged_once(laptop, tmp_path):
     laptop.env["CLAUDE_CODE_SESSION_ID"] = "hooked"
-    hook(laptop, "user_prompt_submit", session_id="hooked", prompt="hello", cwd=str(tmp_path))
+    laptop.hook("user_prompt_submit", session_id="hooked", prompt="hello", cwd=str(tmp_path))
     out = laptop.weave("search", "zebra")
     for command in ("weave search zebra", "uv run weave search zebra"):
-        hook(
-            laptop, "post_tool_use", session_id="hooked", cwd=str(tmp_path), tool_name="Bash",
+        laptop.hook(
+            "post_tool_use", session_id="hooked", cwd=str(tmp_path), tool_name="Bash",
             tool_input={"command": command}, tool_response={"stdout": out, "stderr": ""},
         )
     assert [row["tool"] for row in reads(laptop, "hooked")] == ["weave search"]
@@ -131,16 +134,12 @@ def test_a_session_goes_by_the_id_of_its_note_too(laptop):
     assert "no session 'typo'" in laptop.weave("search", "zebra", "--session", "typo", fails=True)
 
 
-def test_a_wrap_closes_the_session(laptop):
-    """``weave_extract`` is what a wrap calls; from then on nothing is open."""
+def test_an_extract_closes_the_session(laptop, tmp_path):
     session = key(laptop.weave("start"))
     laptop.weave("search", "zebra")
-    code = (
-        "import sys; from thinkweave.core.config import load_config; "
-        "from thinkweave.operations.extract import extract_session; "
-        "extract_session(load_config(), session_id=sys.argv[1], summary='done')"
-    )
-    subprocess.run([sys.executable, "-c", code, session], env=laptop.env, check=True, timeout=60)
+    payload = tmp_path / "extract.json"
+    payload.write_text('{"summary": "done"}')
+    laptop.weave("extract", str(payload))
     log = note_of(laptop, session).parent / "retrieval_log.jsonl"
     assert len(read_jsonl(log)) == 2
 

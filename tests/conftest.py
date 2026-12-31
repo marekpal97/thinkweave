@@ -50,10 +50,12 @@ import dataclasses
 import functools
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -65,7 +67,7 @@ from thinkweave.core.config import Config
 from thinkweave.core.indexer import Indexer
 from thinkweave.core.plugin_route import PLUGIN_NAME
 from thinkweave.core.schemas import NoteType
-from thinkweave.core.vault import VaultManager
+from thinkweave.core.vault import VaultManager, find_session_note_by_source
 from thinkweave.retrieval.search import Search
 
 # ---------------------------------------------------------------------------
@@ -484,6 +486,16 @@ class Machine:
         assert (process.returncode != 0) is fails, out + err
         return out + err
 
+    def hook(self, event: str, *flags: str, **payload) -> dict:
+        """Fire one hook the way a harness does; its reply."""
+        done = subprocess.run(
+            [sys.executable, "-m", "thinkweave.surfaces.hooks.handler", event, *flags],
+            env=self.env | {"THINKWEAVE_HOOK_SPAWNED_AT": str(time.time() * 1000)},
+            input=json.dumps(payload), capture_output=True, text=True, timeout=60,
+        )
+        assert done.returncode == 0, done.stderr
+        return json.loads(done.stdout)
+
     def git(self, *args: str) -> str:
         return run_git(*args, cwd=self.vault)
 
@@ -501,6 +513,17 @@ class Machine:
         shim = self.bin / "git"
         shim.write_text(f"#!/bin/sh\nREAL={shutil.which('git')}\n{script}\n")
         shim.chmod(0o755)
+
+
+def session_key(output: str) -> str:
+    """The key of the session that ``weave start`` printed."""
+    return re.search(r"^Session: (\S+)$", output, re.MULTILINE)[1]
+
+
+def session_note(machine: Machine, session: str) -> Path | None:
+    return find_session_note_by_source(
+        VaultManager(config=Config(vault_root=machine.vault)), session
+    )
 
 
 @pytest.fixture
