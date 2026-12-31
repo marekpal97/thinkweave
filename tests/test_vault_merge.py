@@ -126,7 +126,7 @@ def shared(pair):
     """Both machines hold one task note, one decision and one verdict line."""
     laptop, other = pair
     laptop.write(TASK, task(A))
-    laptop.write(f"{SESSION}/dec-1.md", decision("proposed"))
+    laptop.write(f"{SESSION}/dec-1.md", decision("draft"))
     laptop.weave("index")
     laptop.weave("sync")
     other.weave("sync")
@@ -244,9 +244,9 @@ def test_a_badly_resolved_file_is_not_pushed(conflict, remote, resolved, reason)
 def test_a_field_added_twice_by_a_clean_text_merge_is_a_conflict(shared, remote):
     laptop, other = shared
     path = f"{SESSION}/dec-1.md"
-    laptop.write(path, decision("proposed").replace("type:", "plan_ref: laptop\ntype:", 1))
+    laptop.write(path, decision("draft").replace("type:", "plan_ref: laptop\ntype:", 1))
     laptop.weave("sync")
-    other.write(path, decision("proposed").replace("concepts:", "plan_ref: other\nconcepts:"))
+    other.write(path, decision("draft").replace("concepts:", "plan_ref: other\nconcepts:"))
 
     out = other.weave("sync", fails=True)
 
