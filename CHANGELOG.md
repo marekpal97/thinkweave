@@ -13,7 +13,8 @@ Notable changes to ThinkWeave. Versioning is SemVer on a 0.x contract: the
 - `weave sync` combines task notes that two machines changed, indexes what it
   pulled (also prompts and searches), names a source that both saved, and pushes
   work that does not merge to a `conflict/` branch. An edit never lands in
-  another note, whatever git takes for a rename.
+  another note, whatever git takes for a rename: a note that one machine moved
+  and another one edited is a conflict.
 - A sync that dies while it moves files is undone by the next sync or session
   start. An edit made in between stays.
 - `weave sync` stops when the remote's history was rewritten, so that it does
