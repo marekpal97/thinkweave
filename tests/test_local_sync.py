@@ -180,6 +180,15 @@ def test_a_file_changed_on_both_sides_is_left_to_the_next_sync(pair):
     assert sorted(row["n"] for row in read_jsonl(ledger)) == [1, 2, 3]
 
 
+@pytest.mark.parametrize("product", ["claude-code", "codex", "pi", "opencode"])
+def test_a_remote_that_takes_a_second_is_pulled(pair, product):
+    laptop, other = pair
+    news(laptop)
+    other.fake_git('case "$*" in *" fetch "*) sleep 1;; esac\nexec "$REAL" "$@"')
+    start(other, product=product)
+    assert (other.vault / NEWS).exists(), hooks_log(other)
+
+
 def test_an_index_in_use_does_not_hold_a_start(pair):
     laptop, other = pair
     news(laptop)
@@ -187,7 +196,9 @@ def test_an_index_in_use_does_not_hold_a_start(pair):
     writer.execute("BEGIN IMMEDIATE")
     began = time.monotonic()
     start(other, product="opencode")
-    assert time.monotonic() - began < 5
+    # A command would wait 30 seconds for the index.
+    budget = harness.lookup("opencode").hook_budget_ms["SessionStart"] / 1000
+    assert time.monotonic() - began < budget
     assert (other.vault / NEWS).exists()
     writer.close()
     other.weave("sync")

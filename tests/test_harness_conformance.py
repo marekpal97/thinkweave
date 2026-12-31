@@ -972,6 +972,13 @@ class TestHookBudgets:
         assert profile.hook_budget_ms["UserPromptSubmit"] == 6000
         assert re.search(r"BUDGET_MS = \{[^}]*UserPromptSubmit: 6000,", source, re.S)
 
+    @pytest.mark.parametrize("name", ["pi", "opencode"])
+    def test_session_start_budget_holds_the_pull(self, name):
+        from thinkweave.surfaces.hooks import handler
+
+        budget = harness.lookup(name).hook_budget_ms["SessionStart"] / 1000
+        assert budget >= handler._PULL_SECONDS + handler._CONTEXT_SECONDS + 2
+
     def test_plugin_budget_matches_hooks_json(self):
         hooks = json.loads((self.REPO / "hooks" / "hooks.json").read_text(encoding="utf-8"))
         timeouts = {

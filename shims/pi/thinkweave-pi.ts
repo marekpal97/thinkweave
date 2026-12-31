@@ -112,8 +112,10 @@ function canonicalToolName(native: string): string {
 // the defaults timed out on every turn — one TUI notice per event per
 // session, and an EPIPE in hooks.log when the orphan wrote its reply. The
 // orphan policy still bounds the harness; these only stop the routine case
-// from being reported as a failure.
+// from being reported as a failure. SessionStart holds the pull of a vault in
+// git (8 s at most) and the context.
 const BUDGET_MS = {
+  SessionStart: 12000,
   UserPromptSubmit: 6000,
   Stop: 6000,
 } as const;
@@ -277,7 +279,7 @@ function attach(pi: any, rail?: RailHooks) {
       const lifecycle = bootstrapLifecycle;
       bootstrapLifecycle = null;
       resolveSessionId(ctx);
-      const reply = await call("SessionStart", { source: lifecycle }, 5000);
+      const reply = await call("SessionStart", { source: lifecycle }, BUDGET_MS.SessionStart);
       queueInjection(reply.hookSpecificOutput?.additionalContext ?? "");
     }
     if (pendingInjections.length === 0) return undefined;
