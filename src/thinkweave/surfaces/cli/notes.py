@@ -46,6 +46,8 @@ def _started_session(cfg: Config, args: argparse.Namespace) -> str:
 
     try:
         session = sessions.current_session(cfg, args.session)
+    except sessions.UnclearSession as exc:
+        fail(str(exc))
     except sessions.SessionError as exc:
         if not args.session:  # else it names the folder to place the note in
             print(f"warning: the source does not name its session: {exc}", file=sys.stderr)

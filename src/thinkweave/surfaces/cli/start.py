@@ -33,7 +33,7 @@ def cmd_start(args: argparse.Namespace) -> None:
     print(_sync(cfg))
     _build_index(cfg)
 
-    name, thread = _harness(args.product)
+    name, thread, around = _harness(args.product)
     profile = harness.lookup(name)
     limits = cfg.hooks.effective(
         profile.hook_budget_ms if profile else {},
@@ -44,7 +44,7 @@ def cmd_start(args: argparse.Namespace) -> None:
     if startup.guard_error:
         print(f"warning: no check for stale memories: {startup.guard_error}", file=sys.stderr)
     session = sessions.open_session(
-        cfg, project, harness_name=name, harness_session=thread, model=args.model
+        cfg, project, harness_name=name, harness_session=thread, around=around, model=args.model
     )
     try:
         sessions.record_startup(cfg, session, startup)
@@ -109,21 +109,25 @@ def _build_index(cfg: Config) -> None:
         indexer.close()
 
 
-def _harness(product: str) -> tuple[str, str]:
-    """The product this session runs in and its own session id, where known."""
+def _harness(product: str) -> tuple[str, str, str]:
+    """The product this session runs in, its own session id, where known, and the
+    session id of a product around it."""
     if product in harness.PROFILES:
         harness.select(product)
     name, thread = harness.env_session()
     if product and product != name:
-        return product, ""  # the id is that of a product around this one
-    return name or product or os.environ.get("THINKWEAVE_HARNESS") or "unknown", thread
+        return product, "", thread
+    return name or product or os.environ.get("THINKWEAVE_HARNESS") or "unknown", thread, ""
 
 
 def reading_session(cfg: Config, args: argparse.Namespace) -> sessions.Session | None:
-    """The session this read is logged to. Call it before the read: when it is
-    not clear which one is meant, the command stops."""
+    """The session this read is logged to. When it is not clear which one is
+    meant, the read answers and is not logged; a wrong name stops it."""
     try:
         return sessions.current_session(cfg, args.session)
+    except sessions.UnclearSession as exc:
+        print(f"warning: this read is not in any session's log: {exc}", file=sys.stderr)
+        return None
     except sessions.SessionError as exc:
         fail(str(exc))
 

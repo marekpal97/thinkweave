@@ -53,6 +53,10 @@ class SessionError(RuntimeError):
     """The session to use is unknown or not clear; the message says what to do."""
 
 
+class UnclearSession(SessionError):
+    """The command names no session, and several fit."""
+
+
 # --- The startup context ---
 
 
@@ -161,10 +165,13 @@ class Session:
     harness: str = ""
     harness_session: str = ""
     """The harness's own id of the thread that ``weave start`` ran in."""
+    around: str = ""
+    """The thread of another product that this one was started in."""
 
 
 def open_session(
-    cfg: Config, project: str, *, harness_name: str, harness_session: str = "", model: str = ""
+    cfg: Config, project: str, *, harness_name: str, harness_session: str = "", around: str = "",
+    model: str = "",
 ) -> Session:
     """The session for a piece of work that starts now, with its note indexed.
 
@@ -177,7 +184,7 @@ def open_session(
     if harness_session and hooks_recorded(Ledger.read(cfg, harness_session).events):
         session = Session(harness_session, harness_name)
     else:
-        session = Session(str(uuid.uuid4()), harness_name, harness_session)
+        session = Session(str(uuid.uuid4()), harness_name, harness_session, around)
         marker = started_path(cfg.weave_dir, session.key)
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.write_text(json.dumps(asdict(session)), encoding="utf-8")
@@ -268,8 +275,9 @@ def current_session(cfg: Config, named: str = "") -> Session | None:
 
     In this order: ``named``, ``$THINKWEAVE_SESSION``, the running harness's own
     session, and the sessions ``weave start`` opened on this machine that are
-    still in use. Raises :class:`SessionError` when the name is unknown or
-    several sessions fit.
+    still in use. Raises :class:`SessionError` when the name is unknown, and
+    :class:`UnclearSession` when several sessions fit. A product that was started
+    inside another one's thread sees that thread's id, so there both fit.
     """
     started = _started(cfg)
     if named := named or os.environ.get(SESSION_ENV, ""):
@@ -279,11 +287,13 @@ def current_session(cfg: Config, named: str = "") -> Session | None:
     harness_name, thread = harness.env_session()
     fits = [s for s in started.values() if thread and s.harness_session == thread]
     if not fits and thread and _exists(cfg, thread):
-        return Session(thread, harness_name)
+        fits = [Session(thread, harness_name)]
+    if fits:
+        fits += [s for s in started.values() if s.around == thread]
     # A session of another thread is not this command's.
     fits = fits or [s for s in started.values() if not (thread and s.harness_session)]
     if len(fits) > 1:
-        raise SessionError(
+        raise UnclearSession(
             f"{len(fits)} sessions are open here. Name yours with --session or "
             f"${SESSION_ENV}:\n  " + "\n  ".join(s.key for s in fits)
         )

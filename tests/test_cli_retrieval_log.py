@@ -100,14 +100,36 @@ def test_with_hooks_a_read_in_the_shell_is_logged_once(laptop, tmp_path):
 def test_two_open_sessions_need_a_name(laptop):
     first, second = key(laptop.weave("start")), key(laptop.weave("start"))
 
-    out = laptop.weave("search", "zebra", fails=True)
+    out = laptop.weave("search", "zebra")
+    assert "n-00000001" in out and "warning: this read is not in any session's log" in out
     assert first in out and second in out and "--session" in out
+    assert reads(laptop, first) == reads(laptop, second) == []
 
     laptop.weave("search", "zebra", "--session", second)
     laptop.env["THINKWEAVE_SESSION"] = first
     laptop.weave("show", "n-00000001")
     assert [row["tool"] for row in reads(laptop, first)] == ["weave show"]
     assert [row["tool"] for row in reads(laptop, second)] == ["weave search"]
+
+
+def test_a_product_inside_a_session_with_hooks_is_not_taken_for_it(laptop, tmp_path):
+    laptop.env["CLAUDE_CODE_SESSION_ID"] = "outer"
+    laptop.hook("user_prompt_submit", session_id="outer", prompt="hello", cwd=str(tmp_path))
+    inner = key(laptop.weave("start", "--harness", "some-product"))
+    payload = tmp_path / "extract.json"
+    payload.write_text('{"summary": "done"}')
+
+    out = laptop.weave("search", "zebra")
+    assert "n-00000001" in out and "outer" in out and inner in out
+    assert "sessions are open here" in laptop.weave("extract", str(payload), fails=True)
+    assert reads(laptop, "outer") == reads(laptop, inner) == []
+
+    laptop.weave("search", "zebra", "--session", inner)
+    assert len(reads(laptop, inner)) == 1
+    # Once the inner session is closed, the thread has one session again.
+    laptop.weave("extract", str(payload), "--session", inner)
+    laptop.weave("search", "zebra")
+    assert len(reads(laptop, "outer")) == 1
 
 
 def test_parallel_threads_each_find_their_own_session(laptop):
