@@ -47,7 +47,7 @@ def rail(machine: Machine, tmp_path: Path, pin: str = "") -> Path:
         (repo / "thinkweave" / "weave-version").write_text(pin + "\n")
     run_git("init", "-q", cwd=repo)
     run_git("add", ".", cwd=repo)
-    run_git("commit", "-qm", "x", cwd=repo)
+    run_git("-c", "user.name=x", "-c", "user.email=x@x", "commit", "-qm", "x", cwd=repo)
     machine.env["THINKWEAVE_RSI_RAIL"] = str(repo)
     return repo
 
