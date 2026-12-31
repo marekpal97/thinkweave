@@ -12,12 +12,23 @@ Notable changes to ThinkWeave. Versioning is SemVer on a 0.x contract: the
   needs git 2.38 or later. A vault that is not in git works as before.
 - `weave sync` combines task notes that two machines changed, indexes what it
   pulled (also prompts and searches), names a source that both saved, and pushes
-  work that does not merge to a `conflict/` branch.
+  work that does not merge to a `conflict/` branch. An edit never lands in
+  another note, whatever git takes for a rename.
+- A sync that dies while it moves files is undone by the next sync or session
+  start. An edit made in between stays.
+- `weave sync` stops when the remote's history was rewritten, so that it does
+  not push back what was taken out. It names repositories inside the vault,
+  which it cannot save.
 - `weave start` opens a session where no hooks run: it syncs the vault, prints
   the session id and serves the startup context. It stops when the `rsi-rail`
   repo's `thinkweave/weave-version` names another commit of weave.
 - `weave search`, `show`, `context` and `graph` log what they served to the
-  open session, also when hooks opened it. `--session` names another one.
+  open session, also when hooks opened it. `--session` names another one. When
+  several sessions fit, a read answers with a warning and is not logged, and a
+  command that saves stops.
+- In a vault in git, the nightly scan leaves a session of another machine alone
+  until it had no activity for 48 hours.
+- `weave config show` prints `weave_dir` and `rsi_rail`.
 - An agent without hooks and without MCP can wrap: `weave extract` writes a
   session's notes, and `weave wrap-finalize` adds the user's prompts word for
   word, from the harness's transcript or from `--prompts`. Each such prompt
