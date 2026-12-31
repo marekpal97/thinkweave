@@ -222,13 +222,13 @@ def _sync(cfg: Config, merge_task: MergeTask) -> SyncResult:
     result = SyncResult(remote=has_remote)
     refused = ""
     for _ in range(MAX_ROUNDS):
+        _begin_indexed(root)  # before the commit, so that it is indexed too
         committed, result.nested = _commit(root, has_remote, merge_task)
         result.committed += committed
         if not has_remote:
             return result
+        _begin_indexed(root)
         ours = _rev(root, "HEAD")
-        if ours:
-            _begin_indexed(root, ours)
         theirs = _fetch(root)
         if ours and theirs and (broken := _broken_by_merge(root, ours, theirs)):
             raise VaultGitError(
@@ -294,7 +294,7 @@ def pull(cfg: Config, seconds: float) -> str:
             return ""
         if _branch(root) != BRANCH or not _is_ancestor(root, ours, theirs):
             return "the vault has commits of its own to merge"
-        _begin_indexed(root, ours)
+        _begin_indexed(root)
         files = len(_diff(root, _INDEXED, theirs))
         if not fits(files):
             return f"{files} changed file(s) do not fit in the time that is left"
@@ -368,7 +368,8 @@ def _take_remote(root: Path) -> str | None:
         had = [f"^{commit}" for commit in commits if commit and commit.strip("0")]
         only_here = _git(root, "rev-list", ours, f"^{theirs}").split()
         never_there = _git(
-            root, "rev-list", "--ignore-missing", "--stdin", stdin="\n".join([ours, f"^{theirs}", *had, ""])
+            root, "rev-list", "--ignore-missing", "--stdin",
+            stdin="\n".join([ours, f"^{theirs}", *had, ""]),
         ).split()
         if gone := [commit for commit in only_here if commit not in set(never_there)]:
             raise VaultGitError(
@@ -684,10 +685,10 @@ def _drop_merged_branches(root: Path, tip: str) -> None:
         )
 
 
-def _begin_indexed(root: Path, ours: str) -> None:
-    """In a clone that never synced, take its index to stand at ``ours``."""
-    if not _rev(root, _INDEXED):
-        _git(root, "update-ref", _INDEXED, ours)
+def _begin_indexed(root: Path) -> None:
+    """In a clone that never synced, take its index to stand at ``HEAD``."""
+    if not _rev(root, _INDEXED) and (head := _rev(root, "HEAD")):
+        _git(root, "update-ref", _INDEXED, head)
 
 
 def _index_new(cfg: Config, **options) -> None:
@@ -717,7 +718,8 @@ def _index_new(cfg: Config, **options) -> None:
 
 def _advance(root: Path, ours: str | None, target: str) -> str:
     """Let git move ``main`` and the live files from ``ours`` to ``target``; why
-    not, when a file that it would replace changed meanwhile. Then nothing moved.
+    not, when a file that it would replace changed or went meanwhile. Then
+    nothing moved.
 
     Git works on a copy of its index, under a lock that is provably ours, with
     both commits on record. So the next sync can clean up after a death.

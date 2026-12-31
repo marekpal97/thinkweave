@@ -20,6 +20,8 @@ from thinkweave.core.vault import parse_frontmatter, render_frontmatter
 from thinkweave.operations.tasks import merge_task_notes
 
 TASK = f"{SESSION}/tsk-0000000a.md"
+# For git's own commands: the machine that runs the tests may name no committer.
+IDENTITY = ("-c", "user.name=x", "-c", "user.email=x@x")
 
 
 def stint(value: str, *, kind: str = "note", **fields) -> dict:
@@ -257,7 +259,9 @@ def test_a_conflict_goes_to_a_branch_and_main_stays(conflict, remote):
 def test_an_agent_resolves_only_what_weave_cannot(conflict, remote):
     laptop, other = conflict
     other.weave("sync", fails=True)
-    subprocess.run(["git", "merge", "-q", "origin/main"], cwd=other.vault, capture_output=True)
+    subprocess.run(
+        ["git", *IDENTITY, "merge", "-q", "origin/main"], cwd=other.vault, capture_output=True
+    )
     # Conflict markers are never committed.
     assert "not finished" in other.weave("sync", fails=True)
     other.write(f"{SESSION}/dec-1.md", decision("deprecated"))
@@ -287,7 +291,9 @@ def test_a_badly_resolved_file_is_not_pushed(conflict, remote, resolved, reason)
     _, other = conflict
     other.weave("sync", fails=True)
     main = run_git("rev-parse", "main", cwd=remote)
-    subprocess.run(["git", "merge", "-q", "origin/main"], cwd=other.vault, capture_output=True)
+    subprocess.run(
+        ["git", *IDENTITY, "merge", "-q", "origin/main"], cwd=other.vault, capture_output=True
+    )
     other.write(f"{SESSION}/dec-1.md", resolved())
     other.git("add", "-A")
 
@@ -458,14 +464,13 @@ def test_a_removed_note_stays_removed_when_two_people_resolved_one_conflict(pair
         machine.weave("sync", fails=n == 1)
     (branch,) = [b for b in branches(remote) if b != "main"]
     laptop.git("fetch", "-q", "origin", branch)
-    identity = ("-c", "user.name=x", "-c", "user.email=x@x")
     for machine, tip in ((laptop, "FETCH_HEAD"), (other, "origin/main")):
         subprocess.run(
-            ["git", *identity, "merge", "-q", tip], cwd=machine.vault, capture_output=True
+            ["git", *IDENTITY, "merge", "-q", tip], cwd=machine.vault, capture_output=True
         )
         machine.write(same, vault_note("n-0000000a", "Same 0 and 1"))
         machine.git("add", same)
-        machine.git(*identity, "commit", "-q", "-m", "resolved")
+        machine.git(*IDENTITY, "commit", "-q", "-m", "resolved")
     for name in extra:
         (laptop.vault / name).unlink()
     laptop.weave("sync")
@@ -607,6 +612,14 @@ def test_pulled_notes_prompts_and_searches_are_indexed(pair):
     assert rows(other, "SELECT question_set FROM verdicts") == [("q",)]
     assert "n-00000007" in other.weave("search", "giraffe")
     assert "n-00000001" not in other.weave("search", "migration")
+
+
+def test_a_note_written_before_the_first_sync_is_indexed(pair):
+    _, other = pair
+    other.weave("index")
+    other.write(f"{SESSION}/new.md", vault_note("n-00000007", "Giraffe plan"))
+    other.weave("sync")
+    assert "n-00000007" in other.weave("search", "giraffe")
 
 
 def test_a_pulled_note_is_indexed_when_its_file_looks_older(pair):
