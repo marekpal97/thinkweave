@@ -20,14 +20,6 @@ def sync_vault(cfg: Config) -> tuple[vault_git.SyncResult, list[str]]:
     return result, _saved_twice(cfg, result.pulled)
 
 
-def describe(exc: vault_git.VaultGitError) -> str:
-    """The message, with a line for each file in conflict."""
-    lines = [str(exc)]
-    for path, reason in getattr(exc, "files", {}).items():
-        lines.append(f"  conflict: {path}" + (f" ({reason})" if reason else ""))
-    return "\n".join(lines)
-
-
 def _saved_twice(cfg: Config, pulled: list[str]) -> list[str]:
     """Two machines can save one source before either sees the other's note. Git
     merges both notes; which one stays is for the owner to say."""

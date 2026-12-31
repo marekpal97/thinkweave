@@ -20,7 +20,7 @@ from thinkweave.core.config import (
     normalize_project_name,
 )
 from thinkweave.operations import sessions
-from thinkweave.operations.vault_sync import describe, sync_vault
+from thinkweave.operations.vault_sync import sync_vault
 
 
 def cmd_start(args: argparse.Namespace) -> None:
@@ -88,7 +88,7 @@ def _sync(cfg: Config) -> str:
     try:
         result, twice = sync_vault(cfg)
     except vault_git.VaultGitError as exc:
-        return f"Vault: NOT up to date. {describe(exc)}"
+        return f"Vault: NOT up to date. {exc}"
     if not result.remote:
         return "Vault: has no remote, so nothing was pulled."
     return "\n".join([f"Vault: up to date, {len(result.pulled)} file(s) pulled.", *twice])

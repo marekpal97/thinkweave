@@ -28,8 +28,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from thinkweave.core.config import Config
-from thinkweave.core.vault_git import VaultGitError, is_git_vault
-from thinkweave.operations.vault_sync import describe, sync_vault
+from thinkweave.core.vault_git import is_git_vault
+from thinkweave.operations.vault_sync import sync_vault
 
 
 @dataclass
@@ -441,7 +441,7 @@ def finalize_wrap(
             _final_sync(cfg, result)
         except Exception as e:  # noqa: BLE001 — the wrap is done; a later sync pushes it
             result.sync = "NOT synced; the next `weave sync` takes this session along"
-            result.warnings.append(f"sync: {describe(e) if isinstance(e, VaultGitError) else e}")
+            result.warnings.append(f"sync: {e}")
         finally:
             result.timings["sync"] = time.perf_counter() - _t
 

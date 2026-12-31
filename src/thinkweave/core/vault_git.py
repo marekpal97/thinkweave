@@ -97,7 +97,6 @@ class MergeConflict(VaultGitError):
     ways that do not combine."""
 
     def __init__(self, files: dict[str, str], branch: str, refused: str):
-        self.files = files
         where = f"your work is on the branch {branch}"
         if refused:
             where = f"your work is only committed here: {refused}"
@@ -106,6 +105,10 @@ class MergeConflict(VaultGitError):
             f"not combine. {BRANCH} did not change, and {where}. To resolve: run "
             f"`git merge {REMOTE}/{BRANCH}` in the vault, edit the files below, "
             "`git add` them, then sync again."
+            + "".join(
+                f"\n  conflict: {path}" + (f" ({reason})" if reason else "")
+                for path, reason in files.items()
+            )
         )
 
 

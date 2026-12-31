@@ -6,11 +6,11 @@ Thin wrapper over ``core/vault_git.py`` and ``operations/vault_sync.py``.
 from __future__ import annotations
 
 import argparse
-import sys
 
 from thinkweave.core import vault_git
 from thinkweave.core.config import Config, load_config
-from thinkweave.operations.vault_sync import describe, sync_vault
+from thinkweave.operations.vault_sync import sync_vault
+from thinkweave.surfaces.cli.start import fail
 
 
 def cmd_sync(args: argparse.Namespace) -> None:
@@ -21,8 +21,7 @@ def cmd_sync(args: argparse.Namespace) -> None:
         else:
             _sync(cfg)
     except vault_git.VaultGitError as exc:
-        print(f"error: {describe(exc)}", file=sys.stderr)
-        sys.exit(1)
+        fail(str(exc))
 
 
 def _setup(cfg: Config, remote: str) -> None:
