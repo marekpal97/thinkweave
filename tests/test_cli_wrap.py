@@ -224,6 +224,27 @@ def test_every_harness_transcript_is_found_and_read(
     assert typed_prompts(harness, "no-such-thread") == []
 
 
+# --- A session that is open on another machine ---
+
+
+@pytest.mark.parametrize(("hours", "listed"), [(1, False), (47, False), (49, True)])
+def test_the_nightly_scan_waits_for_a_session_of_another_machine(pair, hours, listed):
+    laptop, other = pair
+    session = key(other.weave("start", "--project", "demo", "--harness", "some-product"))
+    ledger = note_of(other, session).parent / "events.jsonl"
+    last = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+    ledger.write_text(json.dumps({"type": "prompt", "session_id": session, "text": "x", "ts": last}) + "\n")
+    other.git("add", "-A")
+    other.git("-c", "user.name=x", "-c", "user.email=x@x", "commit", "-qm", "as another machine left it")
+    other.git("push", "-q", "origin", "main")
+    laptop.weave("sync")
+    laptop.weave("index")
+
+    found = json.loads(laptop.start("dream", "scan", "--json").communicate(timeout=120)[0])
+    folder = note_of(laptop, session).parent.name
+    assert (folder in json.dumps(found["unwrapped_sessions"])) is listed
+
+
 # --- A session that hooks record ---
 
 
@@ -240,11 +261,14 @@ def test_the_prompts_of_a_hook_session_stay_as_the_hook_wrote_them(laptop, tmp_p
     assert "source_session" not in source.read_text(encoding="utf-8")
 
 
-def test_a_source_is_saved_when_the_session_is_not_clear(laptop):
+def test_a_source_is_not_saved_when_the_session_is_not_clear(laptop):
     for _ in range(2):
-        laptop.weave("start", "--harness", "some-product")
-    out = add_source(laptop)
-    assert "Created source" in out and "2 sessions are open here" in out
+        session = key(laptop.weave("start", "--harness", "some-product"))
+    with pytest.raises(AssertionError, match="2 sessions are open here"):
+        add_source(laptop)
+    assert not list(laptop.vault.glob("sources/**/source.md"))
+    laptop.env["THINKWEAVE_SESSION"] = session
+    assert "Created source" in add_source(laptop)
 
 
 # --- Extracting through the command ---
