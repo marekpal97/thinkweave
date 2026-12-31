@@ -98,7 +98,14 @@ _IGNORE = (
     "/.trash/",
     ".env",
 )
-_ATTRIBUTES = ("* -text", "*.jsonl merge=union", ".gitignore merge=union")
+_ATTRIBUTES = (
+    "* -text",
+    # A program on Windows can write a note with other line ends. Stored that
+    # way, every line would differ from the other machines' version.
+    *(f"*.{kind} text=auto eol=lf" for kind in ("md", "jsonl", "yaml")),
+    "*.jsonl merge=union",
+    ".gitignore merge=union",
+)
 _MARKER_RE = re.compile(r"^(?:<{7}|\|{7}|={7}|>{7})(?= |$)", re.MULTILINE)
 
 
@@ -733,8 +740,8 @@ def _advance(root: Path, ours: str | None, target: str) -> str:
             if not any(map(_gone, versions)) and not os.path.lexists(root / path):
                 return f"{path} is gone here and changed on the remote"
     try:
-        with open(lock, "x", encoding="utf-8") as mark:
-            mark.write(_OUR_LOCK)
+        with open(lock, "xb") as mark:  # not as text: Windows would change the line end
+            mark.write(_OUR_LOCK.encode())
     except FileExistsError:
         return f"another git process is at work in the vault, or one that died left {lock}"
     _git(root, "update-ref", "--stdin", stdin=f"update {_FROM} {start}\nupdate {_TO} {target}\n")

@@ -351,6 +351,27 @@ def follow(machine: Machine, out: str) -> str:
     return done.stdout + done.stderr
 
 
+def test_line_ends_of_windows_do_not_make_a_conflict(pair):
+    """A program there can write the whole note anew with its own line ends."""
+    laptop, other = pair
+    path = f"{SESSION}/long.md"
+    text = vault_note("n-00000001", "Long") + "".join(f"line {i}\n" for i in range(30))
+    laptop.write(path, text)
+    laptop.weave("sync")
+    other.weave("sync")
+    laptop.write(path, text.replace("line 3\n", "line 3 from the laptop\n"))
+    laptop.weave("sync")
+    windows = text.replace("line 28\n", "line 28 from Windows\n").replace("\n", "\r\n")
+    (other.vault / path).write_bytes(windows.encode())
+    other.weave("sync")
+    laptop.weave("sync")
+
+    for machine in pair:
+        merged = (machine.vault / path).read_bytes().decode()
+        assert "3 from the laptop\n" in merged and "28 from Windows\n" in merged
+        assert "\r" not in merged
+
+
 def test_an_edit_never_lands_in_another_note(pair, remote):
     laptop, other = pair
     laptop.write(OLD, vault_note("n-0000000a", "Old") + BODY)
