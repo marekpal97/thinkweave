@@ -9,6 +9,7 @@ container.
 from __future__ import annotations
 
 import os
+
 from tests.conftest import SESSION, Machine, run_git, vault_note as note
 
 LIMIT = 100 * 1024 * 1024

@@ -679,11 +679,6 @@ class Indexer:
         verdicts_log = verdicts_log_path(self.config.vault_root)
         verdicts_changed = hubs_changed = False
 
-        # Pre-fetch existing hash + mtime for just the candidate paths.
-        # Falling back to a per-path SELECT keeps this O(len(paths)).
-        existing_hash: dict[str, str] = {}
-        existing_mtime: dict[str, float | None] = {}
-
         # Normalize paths and split into existing / missing buckets.
         for raw in paths:
             p = Path(raw)
@@ -706,33 +701,20 @@ class Indexer:
             hubs_changed |= rel.startswith(("concepts/topics/", "themes/"))
 
             row = self.db.execute(
-                "SELECT content_hash, file_mtime FROM notes WHERE path = ?",
-                (rel,),
+                "SELECT content_hash FROM notes WHERE path = ?", (rel,)
             ).fetchone()
-            if row is not None:
-                existing_hash[rel] = row["content_hash"]
-                existing_mtime[rel] = row["file_mtime"]
 
             if not p.exists():
                 self._remove_by_path(rel)
                 stats["removed"] += 1
                 continue
 
-            # mtime gate
-            cached_mtime = existing_mtime.get(rel)
-            if cached_mtime is not None:
-                try:
-                    file_mtime = p.stat().st_mtime
-                except OSError:
-                    file_mtime = None
-                if file_mtime is not None and file_mtime <= cached_mtime:
-                    stats["skipped"] += 1
-                    continue
-
+            # No mtime gate as in ``rebuild``: the caller says that the file changed,
+            # and its time can still be the older one after a clock step.
             text = p.read_text(encoding="utf-8")
             file_hash = content_hash(text)
 
-            if existing_hash.get(rel) == file_hash:
+            if row is not None and row["content_hash"] == file_hash:
                 try:
                     self.db.execute(
                         "UPDATE notes SET file_mtime = ? WHERE path = ?",

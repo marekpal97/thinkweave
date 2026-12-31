@@ -6,8 +6,10 @@ else runs the real ``weave`` command on two clones of a local bare remote.
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import subprocess
+import time
 
 import pytest
 
@@ -324,6 +326,20 @@ def test_pulled_notes_prompts_and_searches_are_indexed(pair):
     assert rows(other, "SELECT question_set FROM verdicts") == [("q",)]
     assert "n-00000007" in other.weave("search", "giraffe")
     assert "n-00000001" not in other.weave("search", "migration")
+
+
+def test_a_pulled_note_is_indexed_when_its_file_looks_older(pair):
+    """As after a step back of the system clock."""
+    laptop, other = pair
+    ahead = time.time() + 3600
+    os.utime(other.vault / SESSION / "found.md", (ahead, ahead))
+    other.weave("index")
+    laptop.write(f"{SESSION}/found.md", vault_note("n-00000001", "Giraffe plan"))
+    laptop.weave("sync")
+
+    other.weave("sync")
+
+    assert "n-00000001" in other.weave("search", "giraffe")
 
 
 def test_a_pull_that_could_not_push_is_indexed(pair, remote):
