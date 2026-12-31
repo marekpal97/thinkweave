@@ -709,23 +709,19 @@ def _of_this_session(cfg: Config, typed: list, ledger, thread: str) -> list:
     ledger does not hold yet: those after the last one that an earlier session
     took. A harness session can hold several pieces of work, one after the
     other, each with a session of its own."""
-    from thinkweave.core.events import parse_ts
     from thinkweave.core.vault import indexed_session_folders
+    from thinkweave.operations.verdicts import Ledger, event_time
 
     def prompts(events: list[dict]) -> list[dict]:
         return [e for e in events if e.get("type") == "prompt"]
 
-    def when(ts: object) -> datetime:
-        found = parse_ts(str(ts))
-        return found if found.tzinfo else found.replace(tzinfo=timezone.utc)
-
     def began(events: list[dict]) -> datetime:
-        return next((when(e.get("ts")) for e in events if e.get("type") == "startup"), when(""))
+        return event_time(next((e.get("ts") for e in events if e.get("type") == "startup"), ""))
 
     if not typed:
         return []
     others = [
-        type(ledger).read(cfg, key, folder).events
+        Ledger.read(cfg, key, folder).events
         for key, folder in indexed_session_folders(cfg, thread).items()
         if key != ledger.session_key
     ]
@@ -734,7 +730,7 @@ def _of_this_session(cfg: Config, typed: list, ledger, thread: str) -> list:
     if later and prompts(ledger.events):
         return []  # wrapped before; what came since belongs to the later one
     floor = max(
-        (when(e.get("ts")) for events in others if began(events) < mine
+        (event_time(e.get("ts")) for events in others if began(events) < mine
          for e in prompts(events) if e.get("origin") != "agent"),
         default=None,
     )
@@ -742,8 +738,8 @@ def _of_this_session(cfg: Config, typed: list, ledger, thread: str) -> list:
     return [
         p for p in typed
         if p.ts not in taken
-        and (floor is None or when(p.ts) > floor)
-        and (not later or when(p.ts) < min(later))
+        and (floor is None or event_time(p.ts) > floor)
+        and (not later or event_time(p.ts) < min(later))
     ]
 
 
