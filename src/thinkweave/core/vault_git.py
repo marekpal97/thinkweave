@@ -201,7 +201,7 @@ def sync(cfg: Config, merge_task: MergeTask) -> SyncResult:
 
 def _sync(cfg: Config, merge_task: MergeTask) -> SyncResult:
     root = cfg.vault_root
-    has_remote = REMOTE in _git(root, "remote").split()
+    has_remote = _has_remote(root)
     result = SyncResult(remote=has_remote)
     refused = ""
     for _ in range(MAX_ROUNDS):
@@ -209,8 +209,8 @@ def _sync(cfg: Config, merge_task: MergeTask) -> SyncResult:
         if not has_remote:
             return result
         ours = _rev(root, "HEAD")
-        if ours and not _rev(root, _INDEXED):
-            _git(root, "update-ref", _INDEXED, ours)
+        if ours:
+            _begin_indexed(root, ours)
         _fetch(root)
         theirs = _rev(root, _REMOTE_REF)
         if ours and theirs and (broken := _broken_by_merge(root, ours, theirs)):
@@ -258,7 +258,7 @@ def pull(cfg: Config, seconds: float) -> str:
     if seconds <= 0:
         return "no time is left for it"
     with _sync_lock(cfg, wait=seconds):
-        if REMOTE not in _git(root, "remote").split():
+        if not _has_remote(root):
             return ""
         _git(
             root, "fetch", "-q", "--no-tags", "--no-auto-maintenance", REMOTE, BRANCH,
@@ -267,11 +267,9 @@ def pull(cfg: Config, seconds: float) -> str:
         ours, theirs = _rev(root, "HEAD"), _rev(root, _REMOTE_REF)
         if not (ours and theirs) or _is_ancestor(root, theirs, ours):
             return ""
-        branch = _run(root, "symbolic-ref", "-q", "--short", "HEAD").stdout.strip()
-        if branch != BRANCH or not _is_ancestor(root, ours, theirs):
+        if _branch(root) != BRANCH or not _is_ancestor(root, ours, theirs):
             return "the vault has commits of its own to merge"
-        if not _rev(root, _INDEXED):
-            _git(root, "update-ref", _INDEXED, ours)
+        _begin_indexed(root, ours)
         files = len(_diff(root, _INDEXED, theirs))
         if APPLY_SECONDS + files * APPLY_SECONDS_PER_FILE > end - time.monotonic():
             return f"{files} changed file(s) do not fit in the time that is left"
@@ -292,7 +290,7 @@ _EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 def _commit(root: Path, has_remote: bool, merge_task: MergeTask) -> int:
     """Commit every change in the vault; the number of files committed."""
-    branch = _run(root, "symbolic-ref", "-q", "--short", "HEAD").stdout.strip()
+    branch = _branch(root)
     if branch != BRANCH:
         raise VaultGitError(
             f"the vault is on {branch or 'no branch'}, and a sync works on {BRANCH}"
@@ -470,6 +468,12 @@ def _drop_merged_branches(root: Path) -> None:
             root, "push", "-q", f"--force-with-lease=refs/heads/{branch}:{tip}",
             REMOTE, f":refs/heads/{branch}", network=True,
         )
+
+
+def _begin_indexed(root: Path, ours: str) -> None:
+    """In a clone that never synced, take its index to stand at ``ours``."""
+    if not _rev(root, _INDEXED):
+        _git(root, "update-ref", _INDEXED, ours)
 
 
 def _index_new(cfg: Config, **options) -> None:
@@ -657,6 +661,15 @@ def _set_remote(root: Path, url: str) -> None:
             f"the vault already has the remote {current.stdout.strip()}; change it "
             f"with `git remote set-url {REMOTE} <url>`"
         )
+
+
+def _has_remote(root: Path) -> bool:
+    return REMOTE in _git(root, "remote").split()
+
+
+def _branch(root: Path) -> str:
+    """The branch the vault is on; ``""`` for none."""
+    return _run(root, "symbolic-ref", "-q", "--short", "HEAD").stdout.strip()
 
 
 def _rev(root: Path, name: str) -> str | None:
