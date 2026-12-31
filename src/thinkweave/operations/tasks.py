@@ -61,7 +61,6 @@ from thinkweave.core.vault import (
     indexed_note_path,
     parse_frontmatter,
     render_frontmatter,
-    strip_section,
 )
 from thinkweave.operations import hook_events
 
@@ -1659,6 +1658,12 @@ def _linker(cfg):
 # Two versions of one task note
 
 
+# The section that ``weave index --wikilinks`` writes, and no line below its links.
+_SEE_ALSO_RE = re.compile(
+    r"^## See Also\n+(?:- \[\[.*?\]\](?: _[\w ]+_)?(?:\n|\Z))+", re.MULTILINE
+)
+
+
 def merge_task_notes(base: str, ours: str, theirs: str) -> str:
     """The task note that holds both sides' changes since ``base`` (``""``
     when both added it).
@@ -1668,8 +1673,7 @@ def merge_task_notes(base: str, ours: str, theirs: str) -> str:
     field comes from the side that changed it, as does the text that someone wrote
     around the ledger. Each ledger line comes from the side its round comes from,
     because its links need an index that has not seen the other side's notes yet.
-    Raises ``ValueError`` naming what both
-    sides changed differently.
+    Raises ``ValueError`` naming what both sides changed differently.
     """
     base_fm, base_rounds, base_text = _read_ledger(base)
     our_fm, our_rounds, our_text = _read_ledger(ours)
@@ -1731,7 +1735,7 @@ def _read_ledger(
     rounds = fm.pop("rounds", None) or []
     before, *parts = re.split(
         r"^(?:- (?=(?:session|devloop|dispatch) )|_No rounds yet\._$)",
-        strip_section(body, "## See Also"), flags=re.MULTILINE,
+        _SEE_ALSO_RE.sub("", body), flags=re.MULTILINE,
     )
     after = ""
     if parts:

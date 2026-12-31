@@ -158,6 +158,15 @@ def test_text_among_the_ledger_lines_is_a_conflict(at):
         merge_task_notes(task(A), ours, task(A, C))
 
 
+def test_text_under_the_link_list_is_kept():
+    """``weave index --wikilinks`` writes the list, and only the list."""
+    links = "\n## See Also\n\n- [[projects/demo/a|A]] _derived from_\n- [[projects/demo/b]]\n"
+    merged = merge_task_notes(
+        task(A), task(A, tags=["git"]) + links, task(A) + links + "\nCall Anna first.\n"
+    )
+    assert "Call Anna first." in merged and "See Also" not in merged
+
+
 def test_a_ledger_line_that_someone_changed_is_not_lost():
     remark = task(A, B).replace(line(A), line(A) + " · see the mail")
     assert merge_task_notes(task(A), remark, task(A, C)) == task(A, C, B).replace(
