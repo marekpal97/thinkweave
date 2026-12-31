@@ -11,8 +11,8 @@ Notable changes to ThinkWeave. Versioning is SemVer on a 0.x contract: the
   remote. `weave sync` commits, merges the remote's `main` and pushes. It
   needs git 2.38 or later. A vault that is not in git works as before.
 - `weave sync` combines task notes that two machines changed, indexes what it
-  pulled (also prompts and searches), and pushes work that does not merge to a
-  `conflict/` branch.
+  pulled (also prompts and searches), names a source that both saved, and pushes
+  work that does not merge to a `conflict/` branch.
 - `weave start` opens a session where no hooks run: it syncs the vault, prints
   the session id and serves the startup context. It stops when the `rsi-rail`
   repo's `thinkweave/weave-version` names another commit of weave.
@@ -31,7 +31,6 @@ Notable changes to ThinkWeave. Versioning is SemVer on a 0.x contract: the
   note stays, and saving the same source again shows the reason. A prompt
   verdict can name the note it is about.
 - `weave add --frontmatter-json` takes lists and texts with commas as they are.
-- `weave sync` names a source that two machines saved.
 - `weave search` takes `--since` and `--until`, in every mode.
 - `evals/portable/check.sh` runs an empty container and this machine on one
   throwaway vault at the same time, then a session in each local harness, and
