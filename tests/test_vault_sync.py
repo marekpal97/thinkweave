@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import os
 import re
+import signal
 import subprocess
+import sys
 
 import pytest
 
@@ -222,6 +224,106 @@ def test_a_vault_with_a_history_of_its_own_is_told_to_clone(pair, remote, tmp_pa
     out = third.weave("sync", fails=True)
     assert "no common history" in out and "Clone the remote" in out
     assert run_git("branch", "--format=%(objectname)", cwd=remote) == main
+
+
+# --- When a sync dies ---
+
+# weave, killed as it moves its n-th file into place.
+DIES = """
+import os, signal, sys
+left, real = int(sys.argv[1]), os.replace
+def replace(*args, **kwargs):
+    global left
+    left -= "weave-move" in str(args[0])
+    if left < 0:
+        os.kill(os.getpid(), signal.SIGKILL)
+    return real(*args, **kwargs)
+os.replace = replace
+from thinkweave.surfaces.cli import main
+main(sys.argv[2:])
+"""
+
+
+def dies(machine: Machine, after: int, *args: str) -> None:
+    done = subprocess.run([sys.executable, "-c", DIES, str(after), *args], env=machine.env)
+    assert done.returncode == -signal.SIGKILL
+
+
+@pytest.fixture
+def half_moved(pair):
+    """The other machine died with two of six files moved, and it has work of
+    its own. Its files m0 and m1 are new, the rest old."""
+    laptop, other = pair
+    for i in range(6):
+        laptop.write(f"{SESSION}/m{i}.md", note(f"n-0000010{i}", f"M{i}") + "\nold\n\nend\n")
+    laptop.write(f"{SESSION}/gone.md", note("n-00000200", "Gone"))
+    laptop.weave("sync")
+    other.weave("sync")
+    for i in range(6):
+        laptop.write(f"{SESSION}/m{i}.md", note(f"n-0000010{i}", f"M{i}") + "\nnew\n\nend\n")
+    (laptop.vault / SESSION / "gone.md").unlink()
+    laptop.weave("sync")
+    other.write(f"{SESSION}/mine.md", note("n-00000300", "Mine"))
+    dies(other, 2, "sync")
+    assert (other.vault / ".git/index.lock").exists()
+    assert "\nnew\n" in (other.vault / SESSION / "m1.md").read_text()
+    assert "\nold\n" in (other.vault / SESSION / "m2.md").read_text()
+    return pair
+
+
+def settled(pair) -> None:
+    laptop, other = pair
+    laptop.weave("sync")
+    for machine in pair:
+        for i in range(6):
+            assert "\nnew\n" in (machine.vault / SESSION / f"m{i}.md").read_text()
+        assert not (machine.vault / SESSION / "gone.md").exists()
+        assert (machine.vault / SESSION / "mine.md").exists()
+        assert machine.git("status", "--porcelain") == ""
+    assert laptop.git("rev-parse", "main") == other.git("rev-parse", "main")
+    assert not (other.vault / ".git/index.lock").exists()
+    assert not (other.vault / ".git/weave-move").exists()
+
+
+def test_a_sync_that_died_is_undone_by_the_next(half_moved):
+    half_moved[1].weave("sync")
+    settled(half_moved)
+
+
+@pytest.mark.parametrize("after", [0, 1])
+def test_a_recovery_that_died_is_taken_up_again(half_moved, after):
+    dies(half_moved[1], after, "sync")
+    half_moved[1].weave("sync")
+    settled(half_moved)
+
+
+@pytest.mark.parametrize("name", ["m0.md", "m4.md"])
+def test_an_edit_made_after_a_death_survives(half_moved, name):
+    """In a file that had moved, and in one that had not."""
+    other = half_moved[1]
+    path = other.vault / SESSION / name
+    path.write_text(path.read_text().replace("end", "by a person"))
+    other.weave("sync")
+    settled(half_moved)
+    for machine in half_moved:
+        assert "by a person" in (machine.vault / SESSION / name).read_text()
+
+
+def test_a_session_start_undoes_a_dead_sync_too(half_moved, tmp_path):
+    other = half_moved[1]
+    other.hook("session_start", session_id="hooked", source="startup", cwd=str(tmp_path))
+    assert "\nold\n" in (other.vault / SESSION / "m0.md").read_text()
+    assert not (other.vault / ".git/index.lock").exists()
+    other.weave("sync")
+    settled(half_moved)
+
+
+def test_a_lock_that_git_left_is_not_removed(pair):
+    _, other = pair
+    lock = other.write(".git/index.lock", "")
+    other.write(f"{SESSION}/more.md", note("n-00000005", "More"))
+    assert "index.lock" in other.weave("sync", fails=True)
+    assert lock.exists()
 
 
 # --- When a sync cannot finish ---

@@ -6,15 +6,18 @@ as it always did.
 
 A sync never leaves a merge in the live files. It commits what changed,
 fetches, merges outside the working tree, checks the result, and only then
-moves the working tree to it in one step. The index follows before the push.
+moves the live files to it. A move that dies halfway is undone by the next sync
+or pull. The index follows before the push.
 """
 
 from __future__ import annotations
 
 import contextlib
+import filecmp
 import logging
 import os
 import re
+import shutil
 import signal
 import socket
 import sqlite3
@@ -56,6 +59,10 @@ _FETCH_CONFLICTS = (
 _INDEXED = "refs/weave/indexed"
 # The remote's main as a sync last saw it. A fetch by hand does not move it.
 _SEEN = "refs/weave/remote"
+# The commit that the live files are being moved to, for as long as that takes.
+_MOVING = "refs/weave/moving"
+# What our own .git/index.lock holds. Git writes an index there, or nothing.
+_OUR_LOCK = "weave moves the files of the vault\n"
 
 # ``git merge-tree --write-tree`` arrived in this release.
 MIN_GIT = (2, 38)
@@ -201,6 +208,7 @@ def sync(cfg: Config, merge_task: MergeTask) -> SyncResult:
         )
     _require_git()
     with _sync_lock(cfg):
+        _undo_unfinished_move(root)
         try:
             mirror_live_buffers(cfg.weave_dir, indexed_session_folders(cfg))
         except OSError as exc:
@@ -231,7 +239,7 @@ def _sync(cfg: Config, merge_task: MergeTask) -> SyncResult:
         if theirs and not (ours and _is_ancestor(root, theirs, ours)):
             behind = ours is None or _is_ancestor(root, ours, theirs)
             target = theirs if behind else _merge(root, ours, theirs, merge_task)
-            refused = _advance(root, target)
+            refused = _advance(root, ours, target)
             if refused:
                 continue
             result.pulled += _diff(root, ours or _EMPTY_TREE, target)
@@ -255,8 +263,7 @@ def pull(cfg: Config, seconds: float) -> str:
     """Take in and index what the remote has new, for a session that waits.
 
     Only the plain case: nothing to merge, and few enough files for what is
-    left of ``seconds``. That is settled before a file is touched, because the
-    last step runs to its end. Else the vault stays as it is, the next sync
+    left of ``seconds``. That is settled before a file is touched. Else the vault stays as it is, the next sync
     does the work, and the reason is returned. It does not commit, and it never
     looks through the whole vault, which takes seconds on a slow drive.
     """
@@ -266,7 +273,14 @@ def pull(cfg: Config, seconds: float) -> str:
         return "this machine has no index yet"
     if seconds <= 0:
         return "no time is left for it"
+
+    def fits(files: int) -> bool:
+        return APPLY_SECONDS + files * APPLY_SECONDS_PER_FILE <= end - time.monotonic()
+
     with _sync_lock(cfg, wait=seconds):
+        if (target := _rev(root, _MOVING)) and not fits(2 * len(_diff(root, "HEAD", target))):
+            return "an earlier sync broke off, and there is no time to undo it"
+        _undo_unfinished_move(root)
         if not _has_remote(root):
             return ""
         seen = _seen(root)
@@ -281,13 +295,10 @@ def pull(cfg: Config, seconds: float) -> str:
             return "the vault has commits of its own to merge"
         _begin_indexed(root, ours)
         files = len(_diff(root, _INDEXED, theirs))
-        if APPLY_SECONDS + files * APPLY_SECONDS_PER_FILE > end - time.monotonic():
+        if not fits(files):
             return f"{files} changed file(s) do not fit in the time that is left"
-        # Not `git merge`: that first checks every file of the vault.
-        moved = _run(root, "read-tree", "-m", "-u", ours, theirs)
-        if moved.returncode:
-            return moved.stderr.strip()
-        _git(root, "update-ref", f"refs/heads/{BRANCH}", theirs, ours)
+        if refused := _advance(root, ours, theirs):
+            return refused
         # Another writer may hold the index for as long as it likes.
         _index_new(cfg, busy_timeout_ms=1000)
     return ""
@@ -320,11 +331,7 @@ def _commit(root: Path, has_remote: bool, merge_task: MergeTask) -> tuple[int, l
             "out of the vault, or add them to its .gitignore:\n  " + "\n  ".join(large)
         )
     if changed:
-        # Exactly the files checked above, with no second scan of the vault.
-        _git(
-            root, "update-index", "--add", "--remove", "--replace", "-z", "--stdin",
-            stdin="\0".join(changed) + "\0",
-        )
+        _add(root, changed)  # exactly the files checked above
     if not merging and _run(root, "diff", "--cached", "--quiet").returncode == 0:
         return 0, nested
     _git(root, "commit", "-q", "-m", f"weave sync from {socket.gethostname()}")
@@ -731,12 +738,115 @@ def _index_new(cfg: Config, **options) -> None:
     _git(root, "update-ref", _INDEXED, "HEAD")
 
 
-def _advance(root: Path, target: str) -> str:
-    """Move ``main`` and the working tree to ``target``. Git refuses, and
-    changes nothing, when a file it would replace changed meanwhile; the
-    refusal is returned."""
-    moved = _run(root, "merge", "--ff-only", "--no-autostash", "-q", target)
-    return "" if moved.returncode == 0 else moved.stderr.strip()
+def _advance(root: Path, ours: str | None, target: str) -> str:
+    """Move ``main`` and the live files from ``ours`` to ``target``; why not, when a
+    file that it would replace changed meanwhile. Then nothing has changed.
+
+    Each file is replaced in one step, by this process, so a death leaves every
+    file old or new and never cut off. ``_MOVING`` and our own lock on git's index
+    tell the next sync about it: see :func:`_undo_unfinished_move`.
+    """
+    git_dir = _git_dir(root)
+    stage, lock = git_dir / "weave-move", git_dir / "index.lock"
+    index = str(stage / "index")
+    changes = _changes(root, ours or _EMPTY_TREE, target)
+    before = {path: _stamp(root / path) for path in changes}
+
+    def still(path: str) -> Path:
+        if _stamp(root / path) != before[path]:
+            raise VaultGitError(f"{path} changed during the sync")
+        return root / path
+
+    _git(root, "update-ref", _MOVING, target)
+    try:
+        with open(lock, "x", encoding="utf-8") as mark:
+            mark.write(_OUR_LOCK)
+        shutil.rmtree(stage, ignore_errors=True)
+        stage.mkdir()
+        if (git_dir / "index").exists():
+            shutil.copy2(git_dir / "index", index)  # with its time: git compares by it
+        step = ("read-tree", "-m", ours or _EMPTY_TREE, target)
+        _git(root, *step, "-u", "-n", index=index)  # refuses, and does nothing else
+        _git(root, *step, "-i", index=index)
+        present = [path for path, (_, new) in changes.items() if not _gone(new)]
+        _export(root, stage / "new", present, index)
+        for path, (_, new) in changes.items():
+            if _gone(new):
+                still(path)
+                _remove(root, path)
+        for path in present:
+            live = still(path)
+            live.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(stage / "new" / path, live)
+        _add(root, present, index=index)
+        _git(root, "update-ref", f"refs/heads/{BRANCH}", target, ours or "")
+        os.replace(index, git_dir / "index")
+        lock.unlink()
+        _forget_move(root, stage)
+        return ""
+    except (OSError, VaultGitError) as exc:
+        _undo_unfinished_move(root)
+        return str(exc)
+
+
+def _undo_unfinished_move(root: Path) -> None:
+    """Put back what a move of the live files changed before it died.
+
+    A file goes back only while it is exactly the version it was moved to. Any
+    other text is someone's edit since then: it stays, and the sync commits and
+    merges it. A second death leaves a state that this can start from again.
+    """
+    target = _rev(root, _MOVING)
+    if not target:
+        return
+    git_dir, head = _git_dir(root), _rev(root, "HEAD")
+    stage, lock = git_dir / "weave-move", git_dir / "index.lock"
+    shutil.rmtree(stage, ignore_errors=True)
+    stage.mkdir()
+    changes = _changes(root, head or _EMPTY_TREE, target)
+    for n, commit in enumerate((head or _EMPTY_TREE, target)):
+        index = str(stage / f"index-{n}")
+        _git(root, "read-tree", commit, index=index)
+        present = [path for path, versions in changes.items() if not _gone(versions[n])]
+        _export(root, stage / str(n), present, index)
+    undo = [
+        path for path in changes
+        if _same(root / path, stage / "1" / path) and not _same(root / path, stage / "0" / path)
+    ]
+    back = [path for path in undo if not _gone(changes[path][0])]
+    for path in set(undo) - set(back):
+        _remove(root, path)
+    for path in back:
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        os.replace(stage / "0" / path, root / path)
+    # The sync lock is ours, so the process that wrote this mark is dead.
+    if lock.exists() and lock.read_bytes() == _OUR_LOCK.encode():
+        lock.unlink()
+    if head == target:
+        _git(root, "read-tree", "-m", "-i", target)  # it died before its last step
+    _add(root, back)
+    _forget_move(root, stage)
+
+
+def _forget_move(root: Path, stage: Path) -> None:
+    _git(root, "update-ref", "-d", _MOVING)
+    shutil.rmtree(stage, ignore_errors=True)
+
+
+def _export(root: Path, folder: Path, paths: list[str], index: str) -> None:
+    """Write ``paths`` as they are in ``index`` to a folder beside the vault's."""
+    _git(
+        root, "checkout-index", "-f", "-q", "-z", "--stdin", f"--prefix={folder}/",
+        stdin=_nul(paths), index=index,
+    )
+
+
+def _add(root: Path, paths: list[str], **kwargs) -> None:
+    """Take exactly these live files into git's index, with no scan of the vault."""
+    _git(
+        root, "update-index", "--add", "--remove", "--replace", "-z", "--stdin",
+        stdin=_nul(paths), **kwargs,
+    )
 
 
 def _remove(root: Path, path: str) -> None:
@@ -745,6 +855,27 @@ def _remove(root: Path, path: str) -> None:
     with contextlib.suppress(OSError):
         for folder in PurePosixPath(path).parents[:-1]:
             (root / folder).rmdir()
+
+
+def _same(live: Path, copy: Path) -> bool:
+    """Whether two files hold the same, or both are missing."""
+    if live.is_symlink() or copy.is_symlink():
+        return live.is_symlink() and copy.is_symlink() and os.readlink(live) == os.readlink(copy)
+    if live.is_file() and copy.is_file():
+        return filecmp.cmp(live, copy, shallow=False)
+    return not live.exists() and not copy.exists()
+
+
+def _stamp(path: Path) -> tuple[int, ...] | None:
+    try:
+        found = os.lstat(path)
+    except OSError:
+        return None
+    return found.st_mtime_ns, found.st_size, found.st_ino
+
+
+def _git_dir(root: Path) -> Path:
+    return Path(_git(root, "rev-parse", "--absolute-git-dir").strip())
 
 
 def _push(root: Path, refspec: str) -> str:
