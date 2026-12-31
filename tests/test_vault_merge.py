@@ -186,6 +186,7 @@ def test_a_conflict_goes_to_a_branch_and_main_stays(conflict, remote):
     assert f"conflict: {SESSION}/dec-1.md" in out and TASK not in out
     assert run_git("rev-parse", "main", cwd=remote) == main
     assert (other.vault / SESSION / "dec-1.md").read_text() == decision("deprecated")
+    assert other.git("status", "--porcelain") == ""
     (branch,) = [b for b in branches(remote) if b != "main"]
     assert branch in out
     assert "status: deprecated" in on_remote(remote, f"{SESSION}/dec-1.md", branch)
@@ -201,6 +202,8 @@ def test_an_agent_resolves_only_what_weave_cannot(conflict, remote):
     laptop, other = conflict
     other.weave("sync", fails=True)
     subprocess.run(["git", "merge", "-q", "origin/main"], cwd=other.vault, capture_output=True)
+    # Conflict markers are never committed.
+    assert "not finished" in other.weave("sync", fails=True)
     other.write(f"{SESSION}/dec-1.md", decision("deprecated"))
     other.git("add", f"{SESSION}/dec-1.md")
 
@@ -349,15 +352,4 @@ def test_an_index_that_fails_is_caught_up_by_the_next_sync(pair):
     index.write_bytes(kept)
     other.weave("sync")
 
-    assert "n-00000007" in other.weave("search", "giraffe")
-
-
-def test_a_first_pull_without_an_index_builds_one(pair):
-    laptop, other = pair
-    laptop.write(f"{SESSION}/new.md", vault_note("n-00000007", "Giraffe plan"))
-    laptop.weave("sync")
-
-    other.weave("sync")
-
-    assert "n-00000001" in other.weave("search", "zebra")
     assert "n-00000007" in other.weave("search", "giraffe")

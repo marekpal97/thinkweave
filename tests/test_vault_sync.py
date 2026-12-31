@@ -9,16 +9,9 @@ container.
 from __future__ import annotations
 
 import os
-import subprocess
-from pathlib import Path
-
 from tests.conftest import SESSION, Machine, run_git, vault_note as note
 
 LIMIT = 100 * 1024 * 1024
-
-
-def head(remote: Path) -> str:
-    return run_git("rev-parse", "main", cwd=remote)
 
 
 # --- Setup, and what is tracked ---
@@ -109,57 +102,6 @@ def test_setup_reports_tracked_files_that_a_rule_ignores(laptop):
 
 
 # --- Two machines ---
-
-
-def test_changes_from_both_machines_reach_both(pair):
-    laptop, other = pair
-    laptop.write(f"{SESSION}/from-laptop.md", note("n-00000002", "Laptop"))
-    laptop.write("verdicts.jsonl", '{"n": 1}\n{"from": "laptop"}\n')
-    other.write(f"{SESSION}/from-other.md", note("n-00000003", "Other"))
-    other.write("verdicts.jsonl", '{"n": 1}\n{"from": "other"}\n')
-
-    laptop.weave("sync")
-    other.weave("sync")
-    laptop.weave("sync")
-
-    for machine in pair:
-        assert (machine.vault / SESSION / "from-laptop.md").exists()
-        assert (machine.vault / SESSION / "from-other.md").exists()
-        lines = (machine.vault / "verdicts.jsonl").read_text().splitlines()
-        assert sorted(lines) == ['{"from": "laptop"}', '{"from": "other"}', '{"n": 1}']
-
-
-def test_a_conflict_changes_neither_main_nor_the_files(pair, remote):
-    laptop, other = pair
-    laptop.write(f"{SESSION}/found.md", note("n-00000001", "Laptop title"))
-    laptop.weave("sync")
-    mine = other.write(f"{SESSION}/found.md", note("n-00000001", "Other title"))
-    pushed = head(remote)
-
-    out = other.weave("sync", fails=True)
-
-    assert f"conflict: {SESSION}/found.md" in out
-    assert head(remote) == pushed
-    assert mine.read_text() == note("n-00000001", "Other title")
-    assert other.git("status", "--porcelain") == ""
-
-
-def test_a_conflict_resolved_by_hand_syncs(pair):
-    laptop, other = pair
-    laptop.write(f"{SESSION}/found.md", note("n-00000001", "Laptop title"))
-    laptop.weave("sync")
-    other.write(f"{SESSION}/found.md", note("n-00000001", "Other title"))
-    other.weave("sync", fails=True)
-    subprocess.run(["git", "merge", "-q", "origin/main"], cwd=other.vault, capture_output=True)
-
-    # Conflict markers are never committed.
-    assert "not finished" in other.weave("sync", fails=True)
-    other.write(f"{SESSION}/found.md", note("n-00000001", "Both titles"))
-    other.git("add", "-A")
-    other.weave("sync")
-    laptop.weave("sync")
-
-    assert "Both titles" in (laptop.vault / SESSION / "found.md").read_text()
 
 
 def test_a_file_written_during_the_merge_is_kept(pair):
