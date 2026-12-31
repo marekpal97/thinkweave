@@ -314,8 +314,9 @@ def half_moved(pair):
     laptop.write(f"{SESSION}/gone.md", note("n-00000200", "Gone"))
     laptop.weave("sync")
     other.weave("sync")
+    # Not the length of "old": where the clock steps back, git can miss such an edit.
     for i in range(6):
-        laptop.write(f"{SESSION}/m{i}.md", note(f"n-0000010{i}", f"M{i}") + "\nnew\n\nend\n")
+        laptop.write(f"{SESSION}/m{i}.md", note(f"n-0000010{i}", f"M{i}") + "\nnewer\n\nend\n")
     (laptop.vault / SESSION / "gone.md").unlink()
     laptop.weave("sync")
     other.write(f"{SESSION}/mine.md", note("n-00000300", "Mine"))
@@ -336,7 +337,7 @@ def settled(pair) -> None:
     laptop.weave("sync")
     for machine in pair:
         for i in range(6):
-            assert "\nnew\n" in (machine.vault / SESSION / f"m{i}.md").read_text()
+            assert "\nnewer\n" in (machine.vault / SESSION / f"m{i}.md").read_text()
         assert not (machine.vault / SESSION / "gone.md").exists()
         assert (machine.vault / SESSION / "mine.md").exists()
         assert machine.git("status", "--porcelain") == ""

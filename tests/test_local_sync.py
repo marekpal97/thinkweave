@@ -206,6 +206,18 @@ def test_a_start_does_not_undo_a_move_or_removal(pair, moved_to):
     assert f"conflict: {NEWS}" in other.weave("sync", fails=True)
 
 
+def test_files_that_a_sparse_checkout_leaves_out_do_not_stop_a_sync(pair):
+    laptop, other = pair
+    news(laptop)
+    other.weave("sync")
+    other.git("sparse-checkout", "set", "--no-cone", "/*", f"!/{NEWS}")
+    news(laptop, "Quagga returns again")
+    other.weave("sync")
+
+    assert not (other.vault / NEWS).exists()
+    assert "returns again" in other.git("show", f"HEAD:{NEWS}")
+
+
 def test_an_index_in_use_does_not_hold_a_start(pair):
     laptop, other = pair
     news(laptop)
